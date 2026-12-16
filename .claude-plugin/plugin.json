@@ -1,0 +1,9 @@
+{
+  "name": "pet",
+  "version": "0.5.1",
+  "description": "ASCII pets beside the prompt: your prompts feed the one you raise, the model's thinking and writing make it hungry, failed tool calls hurt it, a full context window tires it. It grows by what it learns from your work, keeps its notes as an Obsidian vault per project, tells Claude what it knows and may step in at the end of a turn.",
+  "author": { "name": "SmR492" },
+  "license": "MIT",
+  "repository": "https://github.com/SmR492/claude-pet",
+  "types": "./types/index.d.ts"
+}

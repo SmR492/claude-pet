@@ -1,0 +1,6 @@
+{
+  "name": "claude-pet",
+  "description": "An ASCII pet for Claude Code that grows by what it learns from your work.",
+  "owner": { "name": "SmR492" },
+  "plugins": [{ "name": "pet", "source": "./" }]
+}
