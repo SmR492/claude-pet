@@ -1,4 +1,5 @@
-export type Look = 'igel' | 'mauz' | 'piep' | 'hund'
+/** The seven kinds of pet; `mauz` is the cat. */
+export type Look = 'mauz' | 'hund' | 'maus' | 'hase' | 'adler' | 'phoenix' | 'drache'
 
 export type Stage = 'ei' | 'baby' | 'kind' | 'gross'
 
@@ -127,6 +128,12 @@ export type Pet = {
   v: 2
   name: string
   look: Look
+  /**
+   * Its folder under Documents/Pet. Absent: the English name of its kind.
+   * A hedgehog or bird of an older version, now a dragon or eagle, keeps the
+   * folder its notes are in.
+   */
+  den?: string
   bornAt: number
   at: number
   /** When the person last wrote a prompt. */
@@ -165,16 +172,25 @@ export type Pet = {
  * person; the others rest, and time stands still for them.
  */
 export type Roster = {
-  v: 3
+  v: 4
   active: Look
   pets: Partial<Record<Look, Pet>>
 }
 
-/** What rises above the figure for a moment: hearts when it plays, stars when it grows or learns. */
-export type Spark = 'hearts' | 'stars'
-
-/** Rising particles, `step` counting their frames. */
-export type Effect = { kind: Spark; step: number }
+/**
+ * The pet that is with the person, and the counters the field beside the
+ * prompt reads with its mood: one value, so that one write changes both and
+ * the field never sees the one without the other.
+ */
+export type Held = {
+  pet: Pet | null
+  /** Meals the scene has shown; rises with each. */
+  meals: number
+  /** Stars that rose over it. */
+  stars: number
+  /** Strokes given by command or button, which the field plays. */
+  strokes: number
+}
 
 /** Where the creature is drawn: beside the prompt, or as a band above it. */
 export type Place = 'seite' | 'oben'
@@ -193,8 +209,8 @@ export type Prefs = {
 declare module 'claude-code' {
   interface PluginState {
     pet: {
-      /** The pet that is with the person. */
-      pet: Shaped<Pet | null>
+      /** The pet that is with the person, with the field's counters. */
+      pet: Shaped<Held>
       /** All of them, for the cards. */
       roster: Shaped<Roster | null>
       prefs: Shaped<Prefs>
@@ -204,7 +220,6 @@ declare module 'claude-code' {
       isNapping: boolean
       /** What the context window leaves it: 100 when empty, 0 when full. */
       energy: number
-      fx: Effect | null
       /** The pet and project Claude was last told the notes of; '' for none yet. */
       told: string
     }

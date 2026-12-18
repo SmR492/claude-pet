@@ -5,12 +5,14 @@ import { line, witness } from './nature'
 // Pet and a time, so a session that was closed for hours catches up exactly.
 //
 // Nothing here asks the person for care of its own. It is a conversation with
-// two sides: what the person writes feeds it, what the model thinks and writes
-// makes it hungry again. Tool calls decide the health, and sleep comes when
-// nobody writes or the belly is full. How awake it is belongs to no rule here:
-// that is the session's context window, handed in as `energy` (100 with an
-// empty window, 0 with a full one). And it grows by what it knows, never by
-// the clock: its knowledge is what its vaults hold (see notes.ts).
+// two sides: what the model reads in a turn feeds it, what it writes makes it
+// hungry again, three tokens read making up for one written. Tool calls decide
+// the health, and sleep comes after a while with no prompt, stroke or feeding
+// and no work under way, or with a full belly. How awake it is belongs to no
+// rule here: that is the session's context window, handed in as `energy`
+// (100 with an empty window, 0 with a full one). And it grows by what it
+// knows, never by the clock: its knowledge is what its vaults hold (see
+// notes.ts).
 
 export const MIN = 60_000
 export const HOUR = 60 * MIN
@@ -22,34 +24,59 @@ export const CHILD = 30
 export const ADULT = 300
 /** Without a prompt for this long the creature falls asleep. */
 export const IDLE_MS = 15 * MIN
-/** A prompt's length counts up to here, so pasted text feeds no more than typed. */
-export const FOOD_CHARS = 300
-export const FOOD_MIN = 6
+/** The most one turn, or one portion by hand, feeds. */
 export const FOOD_MAX = 20
-/** What a thousand tokens of the model's thinking and writing cost in food. */
+/** What a thousand tokens of balance are worth in food. */
 export const HUNGER = 2
+/** Three tokens read make up for one written. */
+export const READ_PER_WRITTEN = 3
 /**
  * One turn makes it no hungrier than this, however long the model went on:
- * a third of what one prompt can feed, so that a long task does not starve it.
+ * a third of what one turn can feed, so that a long task does not starve it.
  */
 export const HUNGER_MAX = FOOD_MAX / 3
 /** A meal that fills it to the top sends it to sleep for this long at most. */
-export const NAP_MS = 5 * MIN
+export const NAP_MS = 3 * MIN
 /** With less food than this left, the nap is over: hunger wakes it. */
 export const NAP_FLOOR = 30
 /** What one tool call does to the health: one that worked, one that failed. */
 export const TOOL_OK = 1
 export const TOOL_BAD = 7
-/** What a click is worth to the mood. */
+/** What a stroke is worth to the mood. */
 export const PLAY = 10
-export const LOOKS: readonly Look[] = ['igel', 'mauz', 'piep', 'hund']
+export const LOOKS: readonly Look[] = ['mauz', 'hund', 'maus', 'hase', 'adler', 'phoenix', 'drache']
+/** The English name of each kind: its folder under Documents/Pet, unless the pet has a `den`. */
+export const KIND: Record<Look, string> = {
+  mauz: 'cat',
+  hund: 'dog',
+  maus: 'mouse',
+  hase: 'rabbit',
+  adler: 'eagle',
+  phoenix: 'phoenix',
+  drache: 'dragon',
+}
 /** What each kind is called until the person names it. */
 export const NAMES: Record<Look, string> = {
-  igel: 'Fussel',
   mauz: 'Mauz',
-  piep: 'Piep',
   hund: 'Bello',
+  maus: 'Pieps',
+  hase: 'Hoppel',
+  adler: 'Aar',
+  phoenix: 'Funke',
+  drache: 'Fauch',
 }
+
+/**
+ * Where the four kinds of the versions before this one went: a hedgehog is a
+ * dragon now and a bird an eagle, each keeping the folder its notes are in.
+ */
+const MOVED: Record<string, { look: Look; den?: string }> = {
+  igel: { look: 'drache', den: 'hedgehog' },
+  mauz: { look: 'mauz' },
+  piep: { look: 'adler', den: 'bird' },
+  hund: { look: 'hund' },
+}
+const OLD_LOOKS = Object.keys(MOVED)
 
 /** The creature after something happened, the line it says and its sign. */
 export type Outcome = { pet: Pet; text: string; mark: string }
@@ -59,7 +86,7 @@ const clamp = (n: number): number => Math.max(0, Math.min(100, n))
 /** What a minute of sleep mends. */
 const MEND = 100 / 600
 
-export function newPet(now: number, look: Look = 'igel'): Pet {
+export function newPet(now: number, look: Look = 'mauz'): Pet {
   return {
     v: 2,
     name: NAMES[look],
@@ -78,10 +105,10 @@ export function newPet(now: number, look: Look = 'igel'): Pet {
 
 const NEEDS = ['satt', 'laune', 'wach', 'gesund'] as const
 
-function hasBasics(pet: Record<string, unknown>): boolean {
+function hasBasics(pet: Record<string, unknown>, looks: readonly string[]): boolean {
   return (
     typeof pet.name === 'string' &&
-    LOOKS.some(look => look === pet.look) &&
+    looks.some(look => look === pet.look) &&
     ['bornAt', 'at', ...NEEDS].every(key => Number.isFinite(pet[key])) &&
     typeof pet.isAsleep === 'boolean'
   )
@@ -90,8 +117,8 @@ function hasBasics(pet: Record<string, unknown>): boolean {
 const isRecord = (value: unknown): boolean =>
   value === undefined || (typeof value === 'object' && value !== null)
 
-/** Whether a stored value is a creature this version wrote. */
-export function isPet(value: unknown): value is Pet {
+/** Whether a stored value is a creature of version 2 whose kind is one of `looks`. */
+function isPetOf(value: unknown, looks: readonly string[]): boolean {
   if (typeof value !== 'object' || value === null) {
     return false
   }
@@ -100,21 +127,39 @@ export function isPet(value: unknown): value is Pet {
 
   return (
     pet.v === 2 &&
-    hasBasics(pet) &&
+    hasBasics(pet, looks) &&
     Number.isFinite(pet.aktiv) &&
     (pet.nap === undefined || Number.isFinite(pet.nap)) &&
     (pet.lore === undefined || Number.isFinite(pet.lore)) &&
     isRecord(pet.skills) &&
     isRecord(pet.seen) &&
     isRecord(pet.know) &&
-    isRecord(pet.form)
+    isRecord(pet.form) &&
+    (pet.den === undefined || typeof pet.den === 'string')
   )
+}
+
+/** Whether a stored value is a creature this version wrote. */
+export function isPet(value: unknown): value is Pet {
+  return isPetOf(value, LOOKS)
+}
+
+/** The pet of an older kind as it is now: a hedgehog the dragon, a bird the eagle, the rest as it was. */
+function moveOf(pet: Record<string, unknown>): Pet {
+  const to = MOVED[String(pet.look)]
+
+  if (!to || to.look === pet.look) {
+    return pet as Pet
+  }
+
+  return { ...pet, look: to.look, den: to.den } as Pet
 }
 
 /**
  * The creature a stored value stands for: itself when this version wrote it,
  * the same creature under today's rules when the first version did (one that
- * had gone comes back as an egg of its name), null for anything else.
+ * had gone comes back as an egg of its name), null for anything else. A
+ * hedgehog or bird of either version is a dragon or eagle now.
  */
 export function upgrade(value: unknown, now: number): Pet | null {
   if (isPet(value)) {
@@ -127,20 +172,27 @@ export function upgrade(value: unknown, now: number): Pet | null {
 
   const old = value as Record<string, unknown>
 
-  if (old.v !== 1 || !hasBasics(old)) {
+  if (isPetOf(value, OLD_LOOKS)) {
+    return moveOf(old)
+  }
+
+  if (old.v !== 1 || !hasBasics(old, OLD_LOOKS)) {
     return null
   }
 
-  const kept = value as Pick<Pet, 'name' | 'look' | 'bornAt' | 'at' | (typeof NEEDS)[number]>
+  const kept = value as Pick<Pet, 'name' | 'bornAt' | 'at' | (typeof NEEDS)[number]>
+  const to = MOVED[String(old.look)] as { look: Look; den?: string }
+  const den = to.den === undefined ? {} : { den: to.den }
 
   if (old.isGone === true) {
-    return { ...newPet(now, kept.look), name: kept.name }
+    return { ...newPet(now, to.look), ...den, name: kept.name }
   }
 
   return {
     v: 2,
     name: kept.name,
-    look: kept.look,
+    look: to.look,
+    ...den,
     bornAt: kept.bornAt,
     at: kept.at,
     aktiv: kept.at,
@@ -224,7 +276,13 @@ function minute(pet: Pet): void {
     return
   }
 
-  if (pet.nap && (pet.at > pet.nap || pet.satt < NAP_FLOOR)) {
+  if (pet.nap && pet.at > pet.nap) {
+    pet.nap = 0
+    pet.isAsleep = false
+  }
+
+  // Hunger ends any sleep, a nap and the sleep of idleness alike.
+  if (pet.isAsleep && pet.satt < NAP_FLOOR) {
     pet.nap = 0
     pet.isAsleep = false
   }
@@ -241,7 +299,7 @@ function minute(pet: Pet): void {
   const isPoorly = pet.satt < 20 || pet.gesund < 30
   pet.laune = clamp(pet.laune - 100 / 480 - (isPoorly ? 0.2 : 0))
 
-  if (pet.at - pet.aktiv >= IDLE_MS) {
+  if (pet.at - pet.aktiv >= IDLE_MS && pet.satt >= NAP_FLOOR) {
     pet.isAsleep = true
     pet.seen = { ...pet.seen, dozes: (pet.seen?.dozes ?? 0) + 1 }
   }
@@ -279,71 +337,62 @@ export function advance(pet: Pet, now: number): Pet {
   return next
 }
 
-/** What a prompt of `chars` characters is worth as food. */
-export function food(chars: number): number {
-  const share = Math.min(Math.max(chars, 0), FOOD_CHARS) / FOOD_CHARS
-
-  return FOOD_MIN + (FOOD_MAX - FOOD_MIN) * share
-}
+/** A count that is negative or not finite counts as nothing. */
+const count = (n: number): number => (Number.isFinite(n) && n > 0 ? n : 0)
 
 /**
- * The person wrote a prompt: the creature wakes and eats, and a meal that
- * fills it to the top sends it off for a nap, which ends after NAP_MS or
- * when the model has made it hungry again. A prompt during that nap is no
- * meal and does not wake it.
+ * What a turn is worth in food: positive feeds, negative makes hungry.
+ * `read` are the tokens new to the context, `written` the model's output.
+ * Asleep, what is read feeds nothing; what is written still costs.
  */
-export function feed(pet: Pet, now: number, chars: number): Outcome {
-  if (stageOf(pet) === 'ei') {
-    return { pet: { ...pet, aktiv: now, isAsleep: false }, text: '', mark: '' }
-  }
+export function balance(read: number, written: number, isAsleep = false): number {
+  const net = ((isAsleep ? 0 : count(read) / READ_PER_WRITTEN) - count(written)) / 1000
 
-  if (pet.nap) {
-    return {
-      pet: witness({ ...pet, aktiv: now }, { prompts: 1 }),
-      text: `${pet.name} sleeps off its meal.`,
-      mark: '',
-    }
-  }
+  return Math.max(-HUNGER_MAX, Math.min(FOOD_MAX, net * HUNGER))
+}
 
-  const satt = clamp(pet.satt + food(chars))
-
-  if (satt >= 100 && pet.satt < 100) {
-    return {
-      pet: witness(
-        { ...pet, aktiv: now, satt, isAsleep: true, nap: now + NAP_MS },
-        { prompts: 1, naps: 1 },
-      ),
-      text: line(pet, 'full'),
-      mark: 'nom',
-    }
-  }
-
+/** The creature is full: it falls asleep for a nap, which ends after NAP_MS or when hunger wakes it. */
+function nodOff(pet: Pet, now: number, satt: number): Outcome {
   return {
-    pet: witness({ ...pet, aktiv: now, satt, isAsleep: false }, { prompts: 1 }),
-    text: pet.isAsleep ? `${pet.name} wakes up and munches.` : line(pet, 'munch'),
+    pet: witness({ ...pet, satt, isAsleep: true, nap: now + NAP_MS }, { naps: 1 }),
+    text: line(pet, 'full'),
     mark: 'nom',
   }
 }
 
-/** What a turn in which the model thought and wrote `tokens` tokens costs in food. */
-export function appetite(tokens: number): number {
-  return Math.min(HUNGER_MAX, (Math.max(tokens, 0) / 1000) * HUNGER)
-}
-
-/** The model finished a turn: its thinking and writing made the creature hungry. */
-export function burn(pet: Pet, tokens: number): Outcome {
-  const satt = clamp(pet.satt - appetite(tokens))
-
-  if (stageOf(pet) === 'ei' || satt === pet.satt) {
+/**
+ * The model finished a turn that read `read` tokens and wrote `written`: what
+ * it read feeds the creature, what it wrote makes it hungry. A meal that fills
+ * it to the top sends it off for a nap, and hunger wakes it again.
+ */
+export function digest(pet: Pet, now: number, read: number, written: number): Outcome {
+  if (stageOf(pet) === 'ei') {
     return { pet, text: '', mark: '' }
   }
 
-  if (pet.nap && satt < NAP_FLOOR) {
-    return {
-      pet: { ...pet, satt, nap: 0, isAsleep: false },
-      text: `${pet.name} wakes up hungry.`,
-      mark: '!',
-    }
+  const change = balance(read, written, pet.isAsleep)
+  const satt = clamp(pet.satt + change)
+
+  if (satt === pet.satt) {
+    return { pet, text: '', mark: '' }
+  }
+
+  if (pet.isAsleep) {
+    return satt < NAP_FLOOR
+      ? {
+          pet: { ...pet, satt, nap: 0, isAsleep: false },
+          text: `${pet.name} wakes up hungry.`,
+          mark: '!',
+        }
+      : { pet: { ...pet, satt }, text: '', mark: '' }
+  }
+
+  if (satt >= 100 && pet.satt < 100) {
+    return nodOff(pet, now, satt)
+  }
+
+  if (change >= 1) {
+    return { pet: { ...pet, satt }, text: line(pet, 'munch'), mark: 'nom' }
   }
 
   if (satt < 25 && pet.satt >= 25) {
@@ -355,6 +404,54 @@ export function burn(pet: Pet, tokens: number): Outcome {
   }
 
   return { pet: { ...pet, satt }, text: '', mark: '' }
+}
+
+/**
+ * The person wrote a prompt: they are there. It feeds nothing. It ends the
+ * sleep of idleness, but not the nap after a meal.
+ */
+export function hail(pet: Pet, now: number): Outcome {
+  if (stageOf(pet) === 'ei') {
+    return { pet: { ...pet, aktiv: now, isAsleep: false }, text: '', mark: '' }
+  }
+
+  const here = witness({ ...pet, aktiv: now }, { prompts: 1 })
+
+  if (pet.isAsleep && pet.nap) {
+    return { pet: here, text: `${pet.name} sleeps off its meal.`, mark: '' }
+  }
+
+  if (pet.isAsleep) {
+    return { pet: { ...here, isAsleep: false }, text: `${pet.name} wakes up.`, mark: '' }
+  }
+
+  return { pet: here, text: '', mark: '' }
+}
+
+/**
+ * `/pet feed`: a portion by hand. Not in the egg, not asleep, not when full;
+ * a portion that fills it sends it off for a nap, as a turn does.
+ */
+export function feed(pet: Pet, now: number): Outcome {
+  if (stageOf(pet) === 'ei') {
+    return { pet, text: 'Nothing stirs in the egg yet.', mark: '' }
+  }
+
+  if (pet.isAsleep) {
+    return { pet, text: `${pet.name} is asleep. Stroke it awake first.`, mark: '' }
+  }
+
+  if (pet.satt >= 100) {
+    return { pet, text: `${pet.name} is full.`, mark: '' }
+  }
+
+  const satt = clamp(pet.satt + FOOD_MAX)
+
+  if (satt >= 100) {
+    return nodOff({ ...pet, aktiv: now }, now, satt)
+  }
+
+  return { pet: { ...pet, satt, aktiv: now }, text: line(pet, 'munch'), mark: 'nom' }
 }
 
 /**
@@ -381,27 +478,46 @@ export function heal(pet: Pet, ok: number, bad: number, saves = 0): Outcome {
 }
 
 /**
- * A click on the creature: it plays, which lifts its mood, unless it is still
- * in the egg, asleep, or the context window has left it too tired.
+ * A stroke: the creature enjoys it, which lifts its mood, unless it is still
+ * in the egg or the context window has left it too tired. A sleeper it wakes,
+ * and that is all it does then.
  */
-export function play(pet: Pet, energy = 100): Outcome {
+export function stroke(pet: Pet, energy = 100): Outcome {
   if (stageOf(pet) === 'ei') {
     return { pet, text: 'Nothing stirs in the egg yet.', mark: '' }
   }
 
+  // Any stroke is presence: idleness counts from it, on the creature's own clock.
   if (pet.isAsleep) {
-    return { pet, text: `${pet.name} is asleep.`, mark: '' }
+    return {
+      pet: { ...pet, isAsleep: false, nap: 0, aktiv: pet.at },
+      text: `${pet.name} wakes under your hand.`,
+      mark: '',
+    }
   }
 
   if (energy < 10) {
-    return { pet, text: `${pet.name} is too tired to play.`, mark: '' }
+    return { pet: { ...pet, aktiv: pet.at }, text: `${pet.name} is too tired to enjoy it.`, mark: '' }
   }
 
   return {
-    pet: witness({ ...pet, laune: clamp(pet.laune + PLAY) }, { plays: 1 }),
-    text: line(pet, 'play'),
+    pet: witness({ ...pet, laune: clamp(pet.laune + PLAY), aktiv: pet.at }, { plays: 1 }),
+    text: line(pet, 'stroke'),
     mark: '<3',
   }
+}
+
+/**
+ * The session is at work: an awake creature stays so, and a sleeper sleeps
+ * on. Answers `pet` itself unless it is hatched, awake and has not been
+ * attended to for a minute.
+ */
+export function attend(pet: Pet, now: number): Pet {
+  if (stageOf(pet) === 'ei' || pet.isAsleep || now - pet.aktiv < MIN) {
+    return pet
+  }
+
+  return { ...pet, aktiv: now }
 }
 
 /** The line for a creature that hatched or grew between two moments, else ''. */
@@ -471,16 +587,19 @@ export const LEVEL_XP = 25
 export const BOND = {
   /** A prompt the person wrote. */
   prompt: 2,
-  /** A click that lifted its mood. */
+  /** A stroke that lifted its mood. */
   play: 1,
 } as const
 
 /** What each kind takes in half again as well as the others. */
 export const BENT: Record<Look, Skill> = {
-  igel: 'grit',
   mauz: 'scout',
-  piep: 'focus',
   hund: 'bond',
+  maus: 'craft',
+  hase: 'focus',
+  adler: 'focus',
+  phoenix: 'grit',
+  drache: 'grit',
 }
 
 export const NO_LEVELS: Levels = { craft: 0, scout: 0, grit: 0, focus: 0, bond: 0 }
@@ -628,6 +747,7 @@ export function grow(pet: Pet, vault: string, points: number, form?: Form): Outc
 // Several pets. One of each kind may be raised; one is with the person, the
 // others rest, and for those time stands still.
 
+/** A roster of version 4 with only the seven kinds. */
 export function isRoster(value: unknown): value is Roster {
   if (typeof value !== 'object' || value === null) {
     return false
@@ -635,7 +755,7 @@ export function isRoster(value: unknown): value is Roster {
 
   const roster = value as Record<string, unknown>
 
-  if (roster.v !== 3 || !LOOKS.some(look => look === roster.active)) {
+  if (roster.v !== 4 || !LOOKS.some(look => look === roster.active)) {
     return false
   }
 
@@ -650,9 +770,54 @@ export function isRoster(value: unknown): value is Roster {
   )
 }
 
+/**
+ * The roster a stored value of version 3 becomes, or null when it is none:
+ * what that version accepted (the kinds hedgehog, cat, bird and dog), each
+ * pet moved to its kind of today and otherwise kept as it was.
+ */
+export function adopt(value: unknown): Roster | null {
+  if (typeof value !== 'object' || value === null) {
+    return null
+  }
+
+  const old = value as Record<string, unknown>
+
+  if (old.v !== 3 || !OLD_LOOKS.some(look => look === old.active)) {
+    return null
+  }
+
+  if (typeof old.pets !== 'object' || old.pets === null) {
+    return null
+  }
+
+  const pets = old.pets as Record<string, unknown>
+  const isOld = (key: string): boolean =>
+    OLD_LOOKS.some(look => look === key) &&
+    isPetOf(pets[key], OLD_LOOKS) &&
+    (pets[key] as Pet).look === (key as Pet['look'])
+
+  if (!Object.keys(pets).every(isOld)) {
+    return null
+  }
+
+  const moved: Roster['pets'] = {}
+
+  for (const key of Object.keys(pets)) {
+    const pet = moveOf(pets[key] as Record<string, unknown>)
+    moved[pet.look] = pet
+  }
+
+  return { v: 4, active: (MOVED[String(old.active)] as { look: Look }).look, pets: moved }
+}
+
+/** The folder name of a pet under Documents/Pet: its `den`, else its kind in English. */
+export function denOf(pet: Pet): string {
+  return pet.den ?? KIND[pet.look]
+}
+
 /** The roster the one pet of an earlier version becomes: it alone, with the person. */
 export function rosterOf(pet: Pet): Roster {
-  return { v: 3, active: pet.look, pets: { [pet.look]: pet } }
+  return { v: 4, active: pet.look, pets: { [pet.look]: pet } }
 }
 
 /** The pet that is with the person; an egg of its kind where none was laid yet. */

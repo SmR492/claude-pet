@@ -1,6 +1,12 @@
 # pet
 
-ASCII pets beside the prompt in Claude Code. A pet is fed by the prompts you write, gets hungry from what the model thinks and writes, and is as tired as the context window is full. It grows by what it learns from your work, never by time.
+Pets drawn in dots beside the prompt in Claude Code. A pet is as tired as the context window is full. It grows by what it learns from your work, never by time. The field needs a font with Braille characters.
+
+If you come from 0.5: your pets move in by themselves. The hedgehog is a dragon now and the bird an eagle, each keeping its name, its notes and its vault folder.
+
+## What it does
+
+It walks rounds in its field. It eats what Claude reads and gets hungry from what Claude writes (three tokens read make up for one written); `/pet feed` gives it a portion by hand. When it is full it sleeps for three minutes or until its food falls below 30, and left alone for 15 minutes (no prompt, no stroke, no feeding by hand) while no turn is running it falls asleep too, unless it is hungry (food under 30). Asleep it is not fed. A click, a rub or `/pet pet` strokes it and wakes it.
 
 ## Installing it
 
@@ -28,7 +34,7 @@ It never notes files under Downloads, temp or scratch folders, anything that loo
 
 ## Commands
 
-`/pet` opens the cards. `/pet status`, `/pet notes [on|off]`, `/pet gate <on|off>`, `/pet forget`, `/pet choose <hedgehog|cat|bird|dog>`, `/pet play`, `/pet name <name>`, `/pet place <side|top>`, `/pet actions <on|off>`, `/pet hide`, `/pet show`.
+`/pet` opens the cards. `/pet status`, `/pet notes [on|off]`, `/pet gate <on|off>`, `/pet forget`, `/pet choose <cat|dog|mouse|rabbit|eagle|phoenix|dragon>`, `/pet pet`, `/pet feed`, `/pet name <name>`, `/pet place <side|top>`, `/pet actions <on|off>`, `/pet hide`, `/pet show`.
 
 ## Working on it
 

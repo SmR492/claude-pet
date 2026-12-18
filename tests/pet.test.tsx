@@ -30,29 +30,33 @@ import {
   BENT,
   BOND,
   CHILD,
-  FOOD_CHARS,
   FOOD_MAX,
-  FOOD_MIN,
   HOUR,
   HUNGER,
   HUNGER_MAX,
+  IDLE_MS,
+  KIND,
   LOOKS,
   MIN,
   NAMES,
   NAP_FLOOR,
   NAP_MS,
   NO_LEVELS,
+  READ_PER_WRITTEN,
   activeOf,
+  adopt,
   advance,
-  appetite,
+  attend,
+  balance,
   befriend,
-  burn,
   callingOf,
   chain,
   choose,
+  denOf,
+  digest,
   feed,
-  food,
   grow,
+  hail,
   heal,
   isRoster,
   levelOf,
@@ -61,25 +65,20 @@ import {
   moodOf,
   newPet,
   news,
-  play,
   rankOf,
   rosterOf,
   stageOf,
+  stroke,
   upgrade,
   weightOf,
   zeal,
 } from '../hooks/sim'
-import {
-  FX_ROWS,
-  FX_STEPS,
-  ROWS,
-  SCENE_WIDTH,
-  WIDTH,
-  effect,
-  scenery,
-  sprite,
-} from '../hooks/sprites'
-import type { Mood, Notes, Pet, Roster, Sight, Stage } from '../types'
+import { bar } from '../hooks/bars'
+import { ANIMALS, FIGURES } from '../hooks/figures'
+import { FRAME_MS } from '../hooks/life'
+import { bandRows, eggRows, restRows } from '../hooks/scene'
+import { strokeOf } from '../hooks/stroke'
+import type { Mood, Notes, Pet, Roster, Sight } from '../types'
 
 const T0 = 1_800_000_000_000
 
@@ -155,14 +154,24 @@ const answered = (tokens: number) => ({
   },
 })
 
+/** A turn in which the model read `read` new tokens and wrote `written`. */
+const turned = (read: number, written = 0) => ({
+  ...answered(written),
+  usage: { ...answered(written).usage, input_tokens: read },
+})
+
 /** A creature that knows enough to be a child, as it stands at T0, a prompt just written. */
 const child = (over: Partial<Pet> = {}): Pet => ({
-  ...newPet(T0 - 3 * HOUR),
+  ...newPet(T0 - 3 * HOUR, 'drache'),
+  name: 'Fussel',
   at: T0,
   aktiv: T0,
   lore: CHILD,
   ...over,
 })
+
+/** The same child as a cat: the cat's face is characters, the easiest to read in a field. */
+const kitten = (over: Partial<Pet> = {}): Pet => child({ look: 'mauz', ...over })
 
 type On = Parameters<typeof mock.clock>[0]
 
@@ -170,8 +179,8 @@ const HOME = 'C:/Users/me'
 /** A project: a folder with a repository in it. */
 const DEMO = `${HOME}/projects/demo`
 const DEMO_CWD = 'C:\\Users\\me\\projects\\demo'
-/** Where the hedgehog keeps its notes. */
-const VAULT = `${HOME}/Documents/Pet/hedgehog`
+/** Where the dragon keeps its notes. */
+const VAULT = `${HOME}/Documents/Pet/dragon`
 
 /**
  * The world beneath the mod: a home folder, and files kept in memory.
@@ -254,7 +263,7 @@ const idle = async (): Promise<void> => {
   }
 }
 
-/** What the hedgehog noted in the demo project in earlier sessions. */
+/** What the dragon noted in the demo project in earlier sessions. */
 const KNOWN: Notes = {
   ...emptyNotes('demo', DEMO, T0),
   edited: 5,
@@ -272,7 +281,7 @@ const KNOWN: Notes = {
   },
 }
 
-/** The demo project on disk, with what the hedgehog noted there if `notes` are given. */
+/** The demo project on disk, with what the dragon noted there if `notes` are given. */
 const demo = (notes?: Notes): Record<string, string> => ({
   [`${DEMO}/.git/HEAD`]: 'ref: refs/heads/main',
   ...(notes ? { [`${VAULT}/demo/.pet/notes.json`]: JSON.stringify(notes) } : {}),
@@ -297,110 +306,49 @@ const FIRST = {
   isGone: false,
 }
 
-const STAGES: Stage[] = ['ei', 'baby', 'kind', 'gross']
 const MOODS: Mood[] = ['froh', 'normal', 'hungrig', 'traurig', 'muede', 'schlaf', 'krank']
 
-test('every figure is four rows of eleven characters', async () => {
-  for (const look of LOOKS) {
-    for (const stage of STAGES) {
-      for (const mood of MOODS) {
-        for (let frame = 0; frame < 8; frame++) {
-          const rows = sprite(look, stage, mood, frame)
-          expect(rows).toHaveLength(ROWS)
-          expect(rows.map(row => row.length)).toEqual([WIDTH, WIDTH, WIDTH, WIDTH])
-          expect(rows.join('')).not.toMatch(/[EMP]/)
-        }
+test('every animal sits in eleven by five, still but for one row on a beat and a blink, and asleep nothing moves', async () => {
+  for (const animal of ANIMALS) {
+    const at = (mood: Mood, picture: number) => restRows(FIGURES[animal], mood, picture * 4)
+
+    for (const mood of MOODS) {
+      for (let picture = 0; picture < 8; picture++) {
+        const rows = at(mood, picture)
+        expect(rows.map(row => [...row].length)).toEqual([11, 11, 11, 11, 11])
+        expect(rows.join('')).not.toMatch(/[EM]/)
       }
     }
-  }
-})
 
-test('it keeps still: one row moves on a beat, nothing hops', async () => {
-  for (const look of LOOKS) {
-    for (const stage of ['baby', 'kind', 'gross'] as const) {
-      const still = sprite(look, stage, 'normal', 0)
+    const still = at('normal', 0)
 
-      for (const frame of [1, 2, 4, 6]) {
-        expect(sprite(look, stage, 'normal', frame)).toEqual(still)
-      }
-
-      // The wag, the flap, the bristle: one row, one frame in four.
-      const beat = sprite(look, stage, 'normal', 3)
-      expect(sprite(look, stage, 'normal', 7)).toEqual(beat)
-      expect(beat.filter((row, i) => row !== still[i])).toHaveLength(1)
-
-      // Asleep nothing moves at all.
-      const asleep = sprite(look, stage, 'schlaf', 0)
-
-      for (let frame = 1; frame < 8; frame++) {
-        expect(sprite(look, stage, 'schlaf', frame)).toEqual(asleep)
-      }
-    }
-  }
-})
-
-test('every figure stands on the ground, and the sky follows what it does', async () => {
-  for (const look of LOOKS) {
-    for (const stage of STAGES) {
-      for (let frame = 0; frame < 8; frame++) {
-        const figure = sprite(look, stage, 'normal', frame)
-
-        for (const backdrop of ['day', 'dusk', 'night', 'rain'] as const) {
-          const rows = scenery(figure, 'nom', backdrop, frame)
-          expect(rows.map(row => row.length)).toEqual(Array(ROWS).fill(SCENE_WIDTH))
-          expect(rows[0]).toMatch(/ nom$/)
-          // The ground reaches both edges, and nothing is drawn over the figure.
-          expect(rows[ROWS - 1]).toMatch(/^_.*_$/)
-          rows.forEach((row, i) => {
-            expect(row.slice(1, WIDTH).replaceAll('_', ' ').trimEnd()).toBe(
-              (figure[i] ?? '').slice(1).replaceAll('_', ' ').trimEnd(),
-            )
-          })
-        }
-      }
-    }
-  }
-
-  const figure = sprite('igel', 'kind', 'normal', 0)
-  const sky = (backdrop: 'day' | 'dusk' | 'night' | 'rain', frame = 0) =>
-    scenery(figure, '', backdrop, frame)
-
-  expect(sky('day')[1]).toMatch(/o$/)
-  expect(sky('day')[3]).toMatch(/w_$/)
-  expect(sky('dusk')[1]).not.toMatch(/o$/)
-  expect(sky('dusk')[2]).toMatch(/o$/)
-  expect(sky('night')[1]).toMatch(/\)$/)
-  expect(sky('night')[0]).toMatch(/^\./)
-  expect(sky('night', 4)[0]).toMatch(/^\*/)
-  expect(sky('rain')[1]).toMatch(/~~$/)
-  expect(sky('rain')[2]).toMatch(/'/)
-})
-
-test('hearts rise above the figure and are gone', async () => {
-  for (const kind of ['hearts', 'stars'] as const) {
-    for (let step = 0; step < FX_STEPS; step++) {
-      const rows = effect(kind, step)
-      expect(rows.map(row => row.length)).toEqual(Array(FX_ROWS).fill(SCENE_WIDTH))
-      expect(rows.join('').trim()).not.toBe('')
+    for (const picture of [1, 2, 4, 6]) {
+      expect(at('normal', picture)).toEqual(still)
     }
 
-    expect(effect(kind, FX_STEPS).join('').trim()).toBe('')
-  }
+    // The wag, the flap, the bristle: one row at most, on the 4th and the 8th picture.
+    const beat = at('normal', 3)
+    expect(at('normal', 7)).toEqual(beat)
+    expect(beat.filter((row, i) => row !== still[i]).length).toBeLessThanOrEqual(1)
+    // The 6th is a blink: the eyes of a tired one, and nothing else.
+    expect(at('normal', 5)).toEqual(at('muede', 0))
 
-  // The first heart starts at the bottom and has reached the top four steps on.
-  expect(effect('hearts', 0)[FX_ROWS - 1]).toMatch(/♥/)
-  expect(effect('hearts', 0)[0]?.trim()).toBe('')
-  expect(effect('hearts', 4)[0]).toMatch(/♥/)
+    // Asleep nothing moves at all.
+    for (let picture = 1; picture < 8; picture++) {
+      expect(at('schlaf', picture)).toEqual(at('schlaf', 0))
+    }
+  }
 })
 
 test('it grows by what it knows, never by time', async () => {
-  const egg = newPet(T0)
+  const egg: Pet = { ...newPet(T0, 'drache'), name: 'Fussel' }
 
   expect(stageOf(egg)).toBe('ei')
   expect(advance(egg, T0 + 59_000)).toBe(egg)
-  expect(feed(egg, T0 + 1000, 300).pet.satt).toBe(egg.satt)
-  expect(burn(egg, 5000).pet).toBe(egg)
-  expect(play(egg).pet).toBe(egg)
+  expect(feed(egg, T0 + 1000).pet.satt).toBe(egg.satt)
+  expect(digest(egg, T0 + 1000, 30_000, 5000).pet).toBe(egg)
+  expect(hail(egg, T0 + 1000).pet.satt).toBe(egg.satt)
+  expect(stroke(egg).pet).toBe(egg)
   expect(befriend(egg, 99).pet).toBe(egg)
 
   // A year in the nest hatches nothing.
@@ -441,100 +389,156 @@ test('it grows by what it knows, never by time', async () => {
   expect(grow(old(3 * HOUR), 'demo', 4).pet).toMatchObject({ lore: CHILD, know: { demo: 4 } })
 })
 
-test('a longer prompt feeds more, and pasted pages no more than a paragraph', async () => {
-  expect(food(0)).toBe(FOOD_MIN)
-  expect(food(150)).toBe((FOOD_MIN + FOOD_MAX) / 2)
-  expect(food(300)).toBe(FOOD_MAX)
-  expect(food(50_000)).toBe(FOOD_MAX)
-
-  const fed = feed(child({ satt: 40 }), T0, 300)
-  expect(fed.pet.satt).toBe(60)
-  expect(fed.text).toBe('Fussel munches.')
-})
-
-test('what the model thinks and writes makes it hungry, time alone does not', async () => {
-  expect(appetite(0)).toBe(0)
-  expect(appetite(1000)).toBe(HUNGER)
-  expect(appetite(500_000)).toBe(HUNGER_MAX)
+test('what Claude reads feeds it, what Claude writes makes it hungry: three read make up for one written', async () => {
+  expect(READ_PER_WRITTEN).toBe(3)
+  expect(HUNGER_MAX).toBe(FOOD_MAX / 3)
+  expect(balance(0, 0)).toBe(0)
+  expect(balance(3000, 1000)).toBe(0)
+  expect(balance(6000, 1000)).toBe(HUNGER)
+  expect(balance(0, 1000)).toBe(-HUNGER)
+  expect(balance(30_000, 4000)).toBe(12)
+  expect(balance(900_000, 0)).toBe(FOOD_MAX)
+  expect(balance(0, 900_000)).toBe(-HUNGER_MAX)
+  // Asleep nothing read counts, and what is written still does.
+  expect(balance(30_000, 1000, true)).toBe(-HUNGER)
+  // A count that is none counts as nothing.
+  expect(balance(-5, Number.NaN)).toBe(0)
 
   const pet = child({ satt: 60 })
-  expect(burn(pet, 2000)).toMatchObject({ pet: { satt: 56 }, text: '' })
-  expect(burn(pet, 0).pet).toBe(pet)
-  expect(burn(child({ satt: 26 }), 2000)).toMatchObject({
+  expect(digest(pet, T0, 30_000, 4000)).toMatchObject({ pet: { satt: 72 }, text: 'Fussel munches.', mark: 'nom' })
+  expect(digest(pet, T0, 3000, 3000)).toMatchObject({ pet: { satt: 56 }, text: '', mark: '' })
+  expect(digest(pet, T0, 3000, 1000).pet).toBe(pet)
+  // Less than a point is no meal to show.
+  expect(digest(pet, T0, 3750, 1000)).toMatchObject({ pet: { satt: 60.5 }, text: '', mark: '' })
+  expect(digest(child({ satt: 26 }), T0, 0, 2000)).toMatchObject({
     pet: { satt: 22 },
     text: 'Fussel is getting hungry.',
+    mark: '!',
   })
-  expect(moodOf(burn(child({ satt: 26 }), 2000).pet)).toBe('hungrig')
-
-  expect(advance(pet, T0 + 10 * MIN).satt).toBe(60)
+  expect(moodOf(digest(child({ satt: 26 }), T0, 0, 2000).pet)).toBe('hungrig')
+  expect(digest(pet, T0, 30_000, 4000).pet.aktiv).toBe(pet.aktiv)
+  // Time alone makes it no hungrier, and nothing happens in the egg.
   expect(advance(pet, T0 + 5 * HOUR).satt).toBe(60)
-})
+  const egg = newPet(T0)
+  expect(digest(egg, T0, 30_000, 0).pet).toBe(egg)
 
-test('what the person writes weighs three times what the model does', async () => {
-  // One prompt at its longest feeds what three turns at their longest cost,
-  // so a long task does not starve it.
-  expect(HUNGER_MAX).toBe(FOOD_MAX / 3)
-  expect(Math.abs(food(FOOD_CHARS) - 3 * appetite(1_000_000))).toBeLessThan(1e-9)
-
-  // And the shortest prompt still makes up nearly a whole turn.
-  expect(appetite(1_000_000) - food(0)).toBeLessThan(1)
-
-  // A big task: ten long turns of the model on one long prompt and nine
-  // one-word answers, and it is no hungrier than it began.
-  let pet = child({ satt: 50 })
+  // A long task of turns that read what they write leaves it as it was, however many.
+  let task = child({ satt: 50 })
 
   for (let turn = 0; turn < 10; turn++) {
-    pet = feed(pet, T0, turn === 0 ? 300 : 2).pet
-    pet = burn(pet, 40_000).pet
+    task = digest(task, T0, 30_000, 10_000).pet
   }
 
-  expect(pet.satt).toBeGreaterThan(50)
-  expect(pet.satt).toBeLessThan(70)
+  expect(task.satt).toBe(50)
 })
 
-test('a full belly means a nap, and a prompt does not wake it', async () => {
-  const fed = feed(child({ satt: 85 }), T0, 300)
-  expect(fed.pet).toMatchObject({ satt: 100, isAsleep: true, nap: T0 + NAP_MS })
-  expect(fed.text).toBe('Fussel is full and nods off.')
-  expect(moodOf(fed.pet)).toBe('schlaf')
-
-  const again = feed(fed.pet, T0 + MIN, 300)
-  expect(again.pet).toMatchObject({ satt: 100, isAsleep: true })
-  expect(again.text).toBe('Fussel sleeps off its meal.')
-  expect(play(fed.pet).pet).toBe(fed.pet)
-
-  // Hunger is the same in a nap as awake: the model's doing, not the clock's.
-  const napping = advance(fed.pet, T0 + NAP_MS - 1000)
-  expect(napping).toMatchObject({ isAsleep: true, satt: 100 })
-  expect(burn(napping, 2000).pet).toMatchObject({ isAsleep: true, satt: 96 })
-  expect(advance(fed.pet, T0 + 30_000)).toBe(fed.pet)
-
-  // The nap ends on the second, wherever the whole minutes fall.
-  const awake = advance(fed.pet, T0 + NAP_MS)
-  expect(awake).toMatchObject({ isAsleep: false, nap: 0, satt: 100 })
-  expect(news(napping, awake)).toBe('Fussel wakes from its nap.')
-  const offBeat = { ...napping, at: T0 + NAP_MS - 20_000 }
-  expect(advance(offBeat, T0 + NAP_MS - 1)).toBe(offBeat)
-  expect(advance(offBeat, T0 + NAP_MS)).toMatchObject({
-    isAsleep: false,
-    nap: 0,
-    at: T0 + NAP_MS - 20_000,
+test('a portion by hand, a full belly sleeps three minutes, and nobody feeds a sleeper', async () => {
+  expect(NAP_MS).toBe(3 * MIN)
+  expect(feed(child({ satt: 40 }), T0 + MIN)).toMatchObject({
+    pet: { satt: 60, isAsleep: false, aktiv: T0 + MIN },
+    text: 'Fussel munches.',
+    mark: 'nom',
   })
 
-  // It naps five minutes at most, and hunger ends the nap sooner.
-  expect(NAP_MS).toBe(5 * MIN)
-  const low = { ...fed.pet, satt: 35 }
-  expect(burn(low, 1000).pet).toMatchObject({ isAsleep: true, satt: 33 })
-  const hungry = burn(low, 500_000)
-  expect(hungry.pet.satt).toBeLessThan(NAP_FLOOR)
-  expect(hungry.pet).toMatchObject({ isAsleep: false, nap: 0 })
-  expect(hungry.text).toBe('Fussel wakes up hungry.')
+  // The portion that fills it sends it to sleep, and so does the turn that does.
+  const full = feed(child({ satt: 85 }), T0)
+  expect(full.pet).toMatchObject({ satt: 100, isAsleep: true, nap: T0 + NAP_MS })
+  expect(full).toMatchObject({ text: 'Fussel is full and nods off.', mark: 'nom' })
+  expect(moodOf(full.pet)).toBe('schlaf')
+  expect(digest(child({ satt: 95 }), T0, 30_000, 0)).toMatchObject({
+    pet: { satt: 100, isAsleep: true, nap: T0 + NAP_MS },
+    mark: 'nom',
+  })
 
-  // Still full, the next prompt is no reason for another nap; with room it eats.
-  expect(feed(awake, T0 + NAP_MS + MIN, 300).pet).toMatchObject({ isAsleep: false, satt: 100 })
-  const eaten = feed(burn(awake, 5000).pet, T0 + NAP_MS + MIN, 0).pet
-  expect(eaten.isAsleep).toBe(false)
-  expect(Math.round(eaten.satt)).toBe(99)
+  // Asleep it is not fed, by hand or by what is read, and neither wakes it.
+  const refused = feed(full.pet, T0 + MIN)
+  expect(refused.pet).toBe(full.pet)
+  expect(refused).toMatchObject({ text: 'Fussel is asleep. Stroke it awake first.', mark: '' })
+  const low = { ...full.pet, satt: 50 }
+  expect(digest(low, T0 + MIN, 900_000, 0).pet).toBe(low)
+  expect(digest(low, T0 + MIN, 900_000, 1000).pet).toMatchObject({ satt: 48, isAsleep: true })
+
+  // Hunger wakes it below 30, the clock after three minutes.
+  const woken = digest({ ...full.pet, satt: 31 }, T0 + MIN, 0, 1000)
+  expect(woken.pet).toMatchObject({ satt: 29, isAsleep: false, nap: 0 })
+  expect(woken).toMatchObject({ text: 'Fussel wakes up hungry.', mark: '!' })
+  const napping = advance(full.pet, T0 + NAP_MS - 1000)
+  expect(napping).toMatchObject({ isAsleep: true, satt: 100 })
+  expect(advance(full.pet, T0 + 30_000)).toBe(full.pet)
+  const awake = advance(full.pet, T0 + NAP_MS)
+  expect(awake).toMatchObject({ isAsleep: false, nap: 0, satt: 100 })
+  expect(news(napping, awake)).toBe('Fussel wakes from its nap.')
+
+  // The nap ends on the second, wherever the whole minutes fall.
+  const offBeat = { ...napping, at: T0 + NAP_MS - 20_000 }
+  expect(advance(offBeat, T0 + NAP_MS - 1)).toBe(offBeat)
+  expect(advance(offBeat, T0 + NAP_MS)).toMatchObject({ isAsleep: false, nap: 0, at: T0 + NAP_MS - 20_000 })
+
+  // A full pet that is awake takes no more, and nothing stirs in the egg.
+  expect(feed(awake, T0 + NAP_MS).pet).toBe(awake)
+  expect(feed(awake, T0 + NAP_MS)).toMatchObject({ text: 'Fussel is full.', mark: '' })
+  expect(feed(newPet(T0), T0).text).toBe('Nothing stirs in the egg yet.')
+  // What it writes makes it hungry again, and then it eats.
+  const peckish = digest(awake, T0 + NAP_MS + MIN, 0, 3000).pet
+  expect(peckish).toMatchObject({ satt: 94, isAsleep: false })
+  expect(feed(peckish, T0 + NAP_MS + MIN).pet.satt).toBe(100)
+})
+
+test('a stroke wakes it, a prompt only from the sleep of idleness, and then it can be fed', async () => {
+  const full = feed(child({ satt: 85 }), T0).pet
+  const woken = stroke(full)
+  expect(woken.pet).toMatchObject({ isAsleep: false, nap: 0, laune: full.laune })
+  expect(woken).toMatchObject({ text: 'Fussel wakes under your hand.', mark: '' })
+  expect(woken.pet.seen?.plays ?? 0).toBe(full.seen?.plays ?? 0)
+  expect(stroke(full, 5).pet.isAsleep).toBe(false)
+  expect(feed(stroke({ ...full, satt: 60 }).pet, T0 + MIN).pet.satt).toBe(80)
+
+  // A prompt is no food. It ends the sleep of idleness and not the sleep after a meal.
+  const idle = advance(child({ satt: 60 }), T0 + IDLE_MS)
+  expect(idle.isAsleep).toBe(true)
+  expect(hail(idle, T0 + IDLE_MS)).toMatchObject({
+    pet: { isAsleep: false, satt: 60, aktiv: T0 + IDLE_MS },
+    text: 'Fussel wakes up.',
+    mark: '',
+  })
+  expect(hail(full, T0 + MIN)).toMatchObject({
+    pet: { isAsleep: true, satt: 100, aktiv: T0 + MIN },
+    text: 'Fussel sleeps off its meal.',
+    mark: '',
+  })
+  expect(hail(child({ satt: 60 }), T0 + MIN)).toMatchObject({ pet: { satt: 60, aktiv: T0 + MIN }, text: '', mark: '' })
+
+  // A stroke keeps it awake: idleness counts from the stroke, and comes again after a quarter of an hour.
+  const roused = stroke(idle).pet
+  expect(advance(roused, T0 + IDLE_MS + 2 * MIN).isAsleep).toBe(false)
+  expect(advance(roused, T0 + IDLE_MS + IDLE_MS).isAsleep).toBe(true)
+  // A stroke on one that is awake renews idleness too, and so does one it is too tired to enjoy.
+  const lonely = child({ aktiv: T0 - 14 * MIN })
+  expect(stroke(lonely).pet.aktiv).toBe(lonely.at)
+  expect(advance(stroke(lonely).pet, T0 + 2 * MIN).isAsleep).toBe(false)
+  const worn = stroke(lonely, 5)
+  expect(worn).toMatchObject({ text: 'Fussel is too tired to enjoy it.', mark: '' })
+  expect(worn.pet).toMatchObject({ aktiv: lonely.at, laune: lonely.laune })
+  expect(worn.pet.seen?.plays ?? 0).toBe(lonely.seen?.plays ?? 0)
+  // In the egg nothing changes.
+  const egg = newPet(T0)
+  expect(stroke(egg).pet).toBe(egg)
+
+  // A session at work is no idleness: attended to, an awake one stays so, and a quarter of an hour later it sleeps.
+  const tired = child({ aktiv: T0 - 14 * MIN })
+  const attended = attend(tired, T0)
+  expect(advance(tired, T0 + 2 * MIN).isAsleep).toBe(true)
+  expect(attended.aktiv).toBe(T0)
+  expect(advance(attended, T0 + 2 * MIN).isAsleep).toBe(false)
+  expect(advance(attended, T0 + IDLE_MS).isAsleep).toBe(true)
+  // Nothing else changes: the sleepers, the egg and a fresh one come back as they are.
+  for (const same of [idle, full, newPet(T0), child({ aktiv: T0 - 30_000 })]) {
+    expect(attend(same, same.at)).toBe(same)
+  }
+
+  // With less than 30 left it does not fall asleep from idleness, and any sleep ends there.
+  expect(advance(child({ satt: 29 }), T0 + IDLE_MS).isAsleep).toBe(false)
+  expect(advance({ ...idle, satt: 29 }, T0 + IDLE_MS + MIN).isAsleep).toBe(false)
 })
 
 test('fifteen minutes without a prompt put it to sleep, the next one wakes it', async () => {
@@ -546,16 +550,17 @@ test('fifteen minutes without a prompt put it to sleep, the next one wakes it', 
   expect(asleep.isAsleep).toBe(true)
   expect(moodOf(asleep)).toBe('schlaf')
   expect(news(pet, asleep)).toBe('Fussel fell asleep.')
-  expect(play(asleep).pet).toBe(asleep)
+  expect(stroke(asleep).pet.isAsleep).toBe(false)
 
   // An hour asleep mends it.
   const rested = advance(asleep, T0 + 75 * MIN)
   expect(rested.isAsleep).toBe(true)
   expect(Math.round(rested.gesund)).toBe(60)
 
-  const woken = feed(rested, T0 + 75 * MIN, 0)
-  expect(woken.pet).toMatchObject({ isAsleep: false, aktiv: T0 + 75 * MIN })
-  expect(woken.text).toBe('Fussel wakes up and munches.')
+  // The next prompt wakes it, and feeds it nothing.
+  const woken = hail(rested, T0 + 75 * MIN)
+  expect(woken.pet).toMatchObject({ isAsleep: false, aktiv: T0 + 75 * MIN, satt: rested.satt })
+  expect(woken.text).toBe('Fussel wakes up.')
 })
 
 test('a gap of days counts for eight hours', async () => {
@@ -582,10 +587,10 @@ test('tool calls decide the health', async () => {
   expect(heal(well, 5, 0).pet).toBe(well)
 })
 
-test('a click plays, and a full context window leaves it too tired', async () => {
-  expect(play(child({ laune: 50 }))).toMatchObject({
+test('a stroke lifts its mood, and a full context window leaves it too tired', async () => {
+  expect(stroke(child({ laune: 50 }))).toMatchObject({
     pet: { laune: 60 },
-    text: 'Fussel plays with you.',
+    text: 'Fussel leans into your hand.',
     mark: '<3',
   })
 
@@ -593,9 +598,10 @@ test('a click plays, and a full context window leaves it too tired', async () =>
   expect(moodOf(pet, 100)).toBe('froh')
   expect(moodOf(pet, 20)).toBe('froh')
   expect(moodOf(pet, 15)).toBe('muede')
-  expect(play(pet, 15).pet.laune).toBe(80)
-  expect(play(pet, 5).pet).toBe(pet)
-  expect(play(pet, 5).text).toBe('Fussel is too tired to play.')
+  expect(stroke(pet, 15).pet.laune).toBe(80)
+  // Too tired, nothing changes but idleness, which the stroke renews (here it stood at its present already).
+  expect(stroke(pet, 5).pet).toEqual(pet)
+  expect(stroke(pet, 5).text).toBe('Fussel is too tired to enjoy it.')
 })
 
 test('how well it learns: the mood it is in, the bent of its kind, and its bond', async () => {
@@ -613,7 +619,15 @@ test('how well it learns: the mood it is in, the bent of its kind, and its bond'
   expect(weightOf(child({ gesund: 10 }), 'craft')).toBe(0.25)
 
   // Each kind has one skill it takes to.
-  expect(BENT).toEqual({ igel: 'grit', mauz: 'scout', piep: 'focus', hund: 'bond' })
+  expect(BENT).toEqual({
+    mauz: 'scout',
+    hund: 'bond',
+    maus: 'craft',
+    hase: 'focus',
+    adler: 'focus',
+    phoenix: 'grit',
+    drache: 'grit',
+  })
   expect(weightOf(fine, 'grit')).toBe(1.5)
   expect(weightOf({ ...fine, look: 'hund' }, 'grit')).toBe(1)
   expect(weightOf({ ...fine, look: 'hund' }, 'bond')).toBe(1.5)
@@ -634,14 +648,14 @@ test('how well it learns: the mood it is in, the bent of its kind, and its bond'
 
   // Two things at once: the later line wins, and the pet has both. The game
   // made it happy first, so it took half again as much from it.
-  const both = chain(play(fine), played => befriend(played, 25))
+  const both = chain(stroke(fine), played => befriend(played, 25))
   expect(both).toMatchObject({
     pet: { laune: 70, skills: { bond: 37.5 } },
     text: 'Fussel reached Bond 1.',
     mark: '+1',
   })
-  expect(chain(play(fine), played => befriend(played, 1))).toMatchObject({
-    text: 'Fussel plays with you.',
+  expect(chain(stroke(fine), played => befriend(played, 1))).toMatchObject({
+    text: 'Fussel leans into your hand.',
     mark: '<3',
   })
 
@@ -688,17 +702,17 @@ test('its nature is what its history made of it', async () => {
   // What happens to it is counted as it happens.
   const pet = child({ laune: 50 })
   expect(witness(pet, {})).toBe(pet)
-  expect(play(pet).pet.seen).toEqual({ plays: 1 })
-  expect(feed(pet, T0, 10).pet.seen).toEqual({ prompts: 1 })
-  expect(feed(child({ satt: 95 }), T0, 300).pet.seen).toEqual({ prompts: 1, naps: 1 })
-  expect(burn(child({ satt: 26 }), 2000).pet.seen).toEqual({ hungers: 1 })
+  expect(stroke(pet).pet.seen).toEqual({ plays: 1 })
+  expect(hail(pet, T0).pet.seen).toEqual({ prompts: 1 })
+  expect(feed(child({ satt: 95 }), T0).pet.seen).toEqual({ naps: 1 })
+  expect(digest(child({ satt: 26 }), T0, 0, 2000).pet.seen).toEqual({ hungers: 1 })
   expect(heal(pet, 2, 3, 1).pet.seen).toEqual({ fails: 3, saves: 1 })
   expect(advance(pet, T0 + 15 * MIN).seen).toEqual({ dozes: 1 })
 
   // And it speaks in its own voice.
   const playful = child({ laune: 50, seen: { prompts: 40, plays: 10 } })
-  expect(play(playful).text).toBe('Fussel was waiting for this!')
-  expect(feed(playful, T0, 10).text).toBe('Fussel pounces on the words.')
+  expect(stroke(playful).text).toBe('Fussel wriggles with delight.')
+  expect(feed(playful, T0).text).toBe('Fussel pounces on the words.')
   expect(line(child({ seen: { prompts: 40, fails: 30, saves: 5 } }), 'flinch')).toBe('Fussel ducks.')
   expect(line(child(), 'greet')).toBe('Fussel looks around: it knows this place.')
 })
@@ -1094,23 +1108,44 @@ test('one pet of each kind: choosing lays an egg, and rest stops the clock', asy
   const fussel = child()
   const roster = rosterOf(fussel)
 
-  expect(roster).toEqual({ v: 3, active: 'igel', pets: { igel: fussel } })
+  expect(roster).toEqual({ v: 4, active: 'drache', pets: { drache: fussel } })
   expect(isRoster(roster)).toBe(true)
-  expect(isRoster({ v: 3, active: 'igel', pets: {} })).toBe(true)
+  expect(isRoster({ v: 4, active: 'drache', pets: {} })).toBe(true)
   expect(isRoster({ ...roster, active: 'fisch' })).toBe(false)
-  expect(isRoster({ v: 3, active: 'igel', pets: { mauz: fussel } })).toBe(false)
-  expect(isRoster({ v: 3, active: 'igel', pets: { igel: { v: 7 } } })).toBe(false)
+  expect(isRoster({ ...roster, active: 'igel' })).toBe(false)
+  expect(isRoster({ v: 4, active: 'drache', pets: { mauz: fussel } })).toBe(false)
+  expect(isRoster({ v: 4, active: 'drache', pets: { drache: { v: 7 } } })).toBe(false)
+  expect(isRoster({ v: 3, active: 'drache', pets: { drache: fussel } })).toBe(false)
   expect(isRoster(fussel)).toBe(false)
   expect(activeOf(roster, T0)).toBe(fussel)
-  expect(activeOf({ v: 3, active: 'piep', pets: {} }, T0)).toMatchObject({
-    look: 'piep',
-    name: 'Piep',
+  expect(activeOf({ v: 4, active: 'adler', pets: {} }, T0)).toMatchObject({
+    look: 'adler',
+    name: 'Aar',
     bornAt: T0,
   })
-  expect(NAMES).toEqual({ igel: 'Fussel', mauz: 'Mauz', piep: 'Piep', hund: 'Bello' })
+  expect(LOOKS).toEqual(['mauz', 'hund', 'maus', 'hase', 'adler', 'phoenix', 'drache'])
+  expect(NAMES).toEqual({
+    mauz: 'Mauz',
+    hund: 'Bello',
+    maus: 'Pieps',
+    hase: 'Hoppel',
+    adler: 'Aar',
+    phoenix: 'Funke',
+    drache: 'Fauch',
+  })
+  expect(KIND).toEqual({
+    mauz: 'cat',
+    hund: 'dog',
+    maus: 'mouse',
+    hase: 'rabbit',
+    adler: 'eagle',
+    phoenix: 'phoenix',
+    drache: 'dragon',
+  })
+  expect(newPet(T0).look).toBe('mauz')
 
   // The one that is with the person already: nothing changes.
-  const same = choose(roster, 'igel', T0 + HOUR)
+  const same = choose(roster, 'drache', T0 + HOUR)
   expect(same.roster).toBe(roster)
   expect(same).toMatchObject({ pet: fussel, isNew: false })
 
@@ -1120,11 +1155,11 @@ test('one pet of each kind: choosing lays an egg, and rest stops the clock', asy
   expect(cat.pet).toMatchObject({ look: 'mauz', name: 'Mauz', bornAt: T0 + HOUR })
   expect(stageOf(cat.pet)).toBe('ei')
   expect(cat.roster.active).toBe('mauz')
-  expect(cat.roster.pets.igel).toBe(fussel)
+  expect(cat.roster.pets.drache).toBe(fussel)
   expect(isRoster(cat.roster)).toBe(true)
 
   // Two days on it comes back as old and as well as it went.
-  const back = choose(cat.roster, 'igel', T0 + 50 * HOUR)
+  const back = choose(cat.roster, 'drache', T0 + 50 * HOUR)
   expect(back.isNew).toBe(false)
   expect(back.pet.at - back.pet.bornAt).toBe(fussel.at - fussel.bornAt)
   expect(back.pet).toMatchObject({
@@ -1140,8 +1175,127 @@ test('one pet of each kind: choosing lays an egg, and rest stops the clock', asy
 
   // One that went to rest in a nap comes back awake.
   const napper: Pet = { ...fussel, isAsleep: true, nap: T0 + NAP_MS }
-  const woken = choose({ v: 3, active: 'mauz', pets: { igel: napper } }, 'igel', T0 + MIN)
+  const woken = choose({ v: 4, active: 'mauz', pets: { drache: napper } }, 'drache', T0 + MIN)
   expect(woken.pet).toMatchObject({ isAsleep: false, nap: 0 })
+})
+
+test('a roster of version 3 is adopted: the hedgehog is the dragon, the bird the eagle, and their notes stay where they are', async () => {
+  const old = {
+    v: 3,
+    active: 'igel',
+    pets: {
+      igel: { ...newPet(T0), look: 'igel', name: 'Fussel', lore: 42 },
+      mauz: { ...newPet(T0, 'mauz'), name: 'Mimsy' },
+      piep: { ...newPet(T0), look: 'piep', name: 'Piep' },
+    },
+  }
+  const roster = adopt(old)!
+  expect(roster.v).toBe(4)
+  expect(roster.active).toBe('drache')
+  expect(Object.keys(roster.pets).sort()).toEqual(['adler', 'drache', 'mauz'])
+  expect(roster.pets.drache).toMatchObject({ look: 'drache', name: 'Fussel', lore: 42, den: 'hedgehog' })
+  expect(roster.pets.adler).toMatchObject({ look: 'adler', name: 'Piep', den: 'bird' })
+  expect(roster.pets.mauz?.den).toBeUndefined()
+  expect(denOf(roster.pets.drache!)).toBe('hedgehog')
+  expect(denOf(roster.pets.mauz!)).toBe('cat')
+  expect(denOf(newPet(T0, 'drache'))).toBe('dragon')
+  expect(isRoster(roster)).toBe(true)
+})
+
+test('what the move keeps: every field of the old pet, the other kinds as they were', async () => {
+  const rich: Record<string, unknown> = {
+    ...child({
+      skills: { bond: 12, grit: 3 },
+      seen: { prompts: 40, plays: 7, fails: 2 },
+      know: { demo: 20, _general: 22 },
+      form: { project: 'demo', levels: { craft: 1, scout: 2, grit: 3, focus: 0, bond: 1 } },
+      nap: T0 + NAP_MS,
+      isAsleep: true,
+      satt: 41,
+      laune: 33,
+      gesund: 77,
+    }),
+    look: 'igel',
+  }
+  const dog = { ...child({ skills: { bond: 100 } }), look: 'hund', name: 'Rex' }
+  const roster = adopt({ v: 3, active: 'hund', pets: { igel: rich, hund: dog } })!
+
+  // Only the kind and the folder are new: nothing else was touched.
+  expect(roster.pets.drache).toEqual({ ...rich, look: 'drache', den: 'hedgehog' })
+  expect(roster.pets.hund).toEqual(dog)
+  expect(roster.pets.hund).toBe(dog)
+  expect(roster.active).toBe('hund')
+
+  // The bird too, and its own folder is the one that already holds its notes.
+  const bird = { ...child({ lore: 400, know: { demo: 9 } }), look: 'piep', name: 'Piep' }
+  const flown = adopt({ v: 3, active: 'piep', pets: { piep: bird } })!
+  expect(flown.pets.adler).toEqual({ ...bird, look: 'adler', den: 'bird' })
+  expect(denOf(flown.pets.adler!)).toBe('bird')
+  expect(Object.keys(flown.pets)).toEqual(['adler'])
+})
+
+test('what is no roster of version 3 is not adopted', async () => {
+  for (const value of [null, 7, {}, { v: 3, active: 'wolf', pets: {} }, { v: 3, active: 'igel', pets: { igel: { look: 'igel' } } }, { v: 4, active: 'mauz', pets: {} }]) {
+    expect(adopt(value)).toBeNull()
+  }
+
+  // A kind of the new rosters is none of version 3, and a pet under the wrong key is none.
+  const fine = { ...child(), look: 'igel' }
+  expect(adopt({ v: 3, active: 'drache', pets: {} })).toBeNull()
+  expect(adopt({ v: 3, active: 'igel', pets: { piep: fine } })).toBeNull()
+  expect(adopt({ v: 3, active: 'igel', pets: { igel: fine, wolf: fine } })).toBeNull()
+  expect(adopt({ v: 3, active: 'igel', pets: null })).toBeNull()
+  expect(adopt({ v: 3, active: 'igel', pets: { igel: { ...fine, satt: 'full' } } })).toBeNull()
+  // A good one is adopted.
+  expect(adopt({ v: 3, active: 'igel', pets: { igel: fine } })?.active).toBe('drache')
+})
+
+test('the bent of a kind survives the move', async () => {
+  expect(BENT.drache).toBe('grit')
+  expect(BENT.adler).toBe('focus')
+})
+
+test('a pet of the first version is moved too, a hedgehog to the dragon and a bird to the eagle', async () => {
+  const hedgehog = upgrade({ ...FIRST, look: 'igel', name: 'Fussel' }, T0)
+  expect(hedgehog).toMatchObject({ v: 2, look: 'drache', den: 'hedgehog', name: 'Fussel', satt: 55 })
+  const bird = upgrade({ ...FIRST, look: 'piep', name: 'Piep' }, T0)
+  expect(bird).toMatchObject({ look: 'adler', den: 'bird' })
+  expect(upgrade({ ...FIRST, look: 'hund' }, T0)).toMatchObject({ look: 'hund' })
+  expect(upgrade({ ...FIRST, look: 'hund' }, T0)?.den).toBeUndefined()
+  // One that had gone comes back as an egg of the new kind, under its name.
+  expect(upgrade({ ...FIRST, look: 'igel', name: 'Fussel', isGone: true }, T0)).toMatchObject({
+    look: 'drache',
+    den: 'hedgehog',
+    name: 'Fussel',
+    bornAt: T0,
+  })
+  expect(upgrade({ ...FIRST, look: 'wolf' }, T0)).toBeNull()
+})
+
+test('a stroke has its own voice for each nature, and the rules of a game', async () => {
+  const says = (seen: Pet['seen']): string => stroke(child({ laune: 50, seen })).text
+  expect(says(undefined)).toBe('Fussel leans into your hand.')
+  expect(says({ prompts: 40, fails: 12, saves: 11 })).toBe('Fussel pushes its head under your hand.')
+  expect(says({ prompts: 40, plays: 10 })).toBe('Fussel wriggles with delight.')
+  expect(says({ prompts: 40, naps: 6, hungers: 1 })).toBe('Fussel rolls over, belly first.')
+  expect(says({ prompts: 40, hungers: 4 })).toBe('Fussel lets you, for now.')
+  expect(says({ prompts: 40, fails: 30, saves: 5 })).toBe('Fussel holds still, carefully.')
+  expect(says({ prompts: 40, dozes: 6 })).toBe('Fussel sighs and half closes its eyes.')
+  expect(line(child(), 'stroke')).toBe('Fussel leans into your hand.')
+
+  // The mark, the egg and sleep, as a game was before.
+  expect(stroke(child({ laune: 50 })).mark).toBe('<3')
+  expect(stroke(child({ laune: 95 })).pet.laune).toBe(100)
+  const egg = child({ lore: 0 })
+  expect(stroke(egg)).toEqual({ pet: egg, text: 'Nothing stirs in the egg yet.', mark: '' })
+  const asleep = child({ isAsleep: true })
+  expect(stroke(asleep)).toEqual({
+    pet: { ...asleep, isAsleep: false, nap: 0 },
+    text: 'Fussel wakes under your hand.',
+    mark: '',
+  })
+  expect(stroke(child(), 9).mark).toBe('')
+  expect(stroke(child(), 10).mark).toBe('<3')
 })
 
 test('a creature the first version stored lives on under the new rules', async ($, on) => {
@@ -1170,16 +1324,16 @@ test('a creature the first version stored lives on under the new rules', async (
 
 test('the pets this version stored are read, and win over an older single pet', async ($, on) => {
   const roster: Roster = {
-    v: 3,
+    v: 4,
     active: 'hund',
     pets: {
-      igel: child({ skills: { grit: 400 } }),
+      drache: child({ skills: { grit: 400 } }),
       // What 0.4 counted as Craft on the pet itself is no skill any more: its bond is.
       hund: { ...child({ skills: { bond: 100, craft: 30 } }), look: 'hund', name: 'Rex' },
     },
   }
   mock.clock(on, { now: T0 })
-  mock.store(on, { roster, pet: FIRST })
+  mock.store(on, { pets: roster, pet: FIRST })
   world(on)
   on('command.register', () => ({ value: { command: 'pet' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -1191,7 +1345,7 @@ test('the pets this version stored are read, and win over an older single pet', 
   expect(status).toMatch(/^Craft 0 · Scout 0 · Grit 0 · Focus 0 · Bond 2 · companion, level 2$/m)
 })
 
-test('prompts feed it, the model makes it hungry, failed tools hurt it, compaction is a nap', async ($, on) => {
+test('a prompt is no meal, the model makes it hungry, failed tools hurt it, compaction is a nap', async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
   mock.store(on, { pet: child({ satt: 40, gesund: 50 }) })
   world(on)
@@ -1241,24 +1395,24 @@ test('prompts feed it, the model makes it hungry, failed tools hurt it, compacti
 
   expect(await needs()).toMatch(/is tired\. Food 40 · Mood 70 · Energy 15 · Health 50$/m)
 
-  // What the person writes is a meal; what the engine sends is none.
+  // What the person writes is no meal, whoever sends it.
   await $.prompt.submit(written('x'.repeat(300)))
-  expect(await needs()).toMatch(/Food 60 /)
+  expect(await needs()).toMatch(/Food 40 /)
   await $.prompt.submit({ ...written('x'.repeat(300)), isMeta: true })
   await $.prompt.submit({
     ...written('x'.repeat(300)),
     origin: { kind: 'task-notification' },
   })
-  expect(await needs()).toMatch(/Food 60 /)
+  expect(await needs()).toMatch(/Food 40 /)
 
-  // The model's side of the conversation: two thousand tokens cost four, and
-  // the longest turn a third of what that prompt fed.
+  // The model's side of the conversation: two thousand tokens written against
+  // ten read cost four, and the longest turn a third of a portion.
   await $.turn.complete(answered(2000))
-  expect(await needs()).toMatch(/Food 56 /)
+  expect(await needs()).toMatch(/Food 36 /)
   await $.turn.complete({ ...answered(2000), agentId: 'agent-1' })
-  expect(await needs()).toMatch(/Food 56 /)
+  expect(await needs()).toMatch(/Food 36 /)
   await $.turn.complete(answered(900_000))
-  expect(await needs()).toMatch(/Food 49 /)
+  expect(await needs()).toMatch(/Food 29 /)
 
   // Three calls that work and one that fails, counted together.
   await $.tool.call({ tool: 'Bash', command: 'ls' })
@@ -1328,7 +1482,9 @@ test('sleep alone does not rest it: only a smaller context does', async ($, on) 
   await clock.advance(16 * MIN)
   expect(await needs()).toMatch(/is asleep\. .* Energy 30 /)
 
+  // A prompt wakes it from that sleep, and rests it no more.
   await $.prompt.submit(written('on we go'))
+  expect(await needs()).not.toMatch(/is asleep/)
   expect(await needs()).toMatch(/Energy 30 /)
 })
 
@@ -1420,8 +1576,8 @@ test('what the work shows it goes into its vault, and the vault is how good it i
 
   // Its notes, in words.
   const told = (await $.command.run(typed('notes'))).text ?? ''
-  expect(told).toMatch(/^Here, in demo: 3 files, 2 recipes, 1 lesson, 1 day, worth 17\. Vault: C:\/Users\/me\/Documents\/Pet\/hedgehog\/demo$/m)
-  expect(told).toMatch(/^Everywhere: 3 ways of calling programs, worth 5\. Vault: C:\/Users\/me\/Documents\/Pet\/hedgehog\/_general$/m)
+  expect(told).toMatch(/^Here, in demo: 3 files, 2 recipes, 1 lesson, 1 day, worth 17\. Vault: C:\/Users\/me\/Documents\/Pet\/dragon\/demo$/m)
+  expect(told).toMatch(/^Everywhere: 3 ways of calling programs, worth 5\. Vault: C:\/Users\/me\/Documents\/Pet\/dragon\/_general$/m)
   expect(told).toMatch(/^Files used most: src\/a\.ts \(★\), src\/b\.ts \(★\), src\/c\.ts \(★\)\.$/m)
 
   // Another pet has notes of its own: the cat starts from nothing here, and
@@ -1436,8 +1592,8 @@ test('what the work shows it goes into its vault, and the vault is how good it i
   expect(disk.get(`${HOME}/Documents/Pet/cat/demo/Places.md`)).toContain('`src/a.ts`')
   expect(disk.get(`${VAULT}/demo/Places.md`)).toBe(places)
 
-  // And the hedgehog is as good here as it was.
-  await $.command.run(typed('choose hedgehog'))
+  // And the dragon is as good here as it was.
+  await $.command.run(typed('choose dragon'))
   expect(await skills()).toBe(
     'Craft 1 · Scout 1 · Grit 1 · Focus 1 · Bond 0 · builder, level 4 in demo',
   )
@@ -1518,7 +1674,7 @@ test('on Linux the home folder is HOME, and the vaults lie under it', async ($, 
   await $.tool.call({ tool: 'Bash', command: 'npm test' })
   await $.turn.complete(answered(100))
 
-  const vault = '/home/me/Documents/Pet/hedgehog'
+  const vault = '/home/me/Documents/Pet/dragon'
   const places = disk.get(`${vault}/demo/Places.md`) ?? ''
   expect(places).toContain('`src/a.ts`')
   expect(places).toContain('`src/b.ts`')
@@ -1527,7 +1683,7 @@ test('on Linux the home folder is HOME, and the vaults lie under it', async ($, 
   expect(disk.get(`${vault}/_general/Home.md`)).toMatch(/\|npm test\]\]/)
   expect((await $.command.run(typed('status'))).text).toMatch(/ in demo$/m)
   expect((await $.command.run(typed('notes'))).text).toMatch(
-    /Vault: \/home\/me\/Documents\/Pet\/hedgehog\/demo$/m,
+    /Vault: \/home\/me\/Documents\/Pet\/dragon\/demo$/m,
   )
 })
 
@@ -1726,17 +1882,16 @@ test('a run nobody watches: it learns there, and neither tells nor steps in', as
 })
 
 test('the nap ends on time, without waiting for a prompt', async ($, on) => {
-  // The meal comes at an odd second, as a prompt does.
+  // The meal comes at an odd second, as a turn does.
   const clock = mock.clock(on, { now: T0 })
   mock.store(on, { pet: child({ satt: 85 }) })
   world(on)
   on('command.register', () => ({ value: { command: 'pet' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.advance(17_000)
-  await $.prompt.submit(written('x'.repeat(300)))
+  await $.command.run(typed('feed'))
 
   const ui = await $.ui.mount({ ...BAND, surface: 'mobile' })
   await clock.advance(9000)
@@ -1751,96 +1906,618 @@ test('the nap ends on time, without waiting for a prompt', async ($, on) => {
   await ui.unmount()
 })
 
-test('beside the prompt: the figure on its needs, a click plays and hearts rise', async ($, on) => {
+/** The rows the field beside the prompt drew, top first. */
+const fieldOf = (ui: { findAll: (query: { type: string; in: string }) => Promise<{ text: string }[]> }) => async () =>
+  (await ui.findAll({ type: 'Text', in: 'figur' })).map(row => row.text)
+
+/** The store and the world of a session whose one pet is `pet`; prompts and turns pass. */
+function nest(on: On, pet: Pet) {
   const clock = mock.clock(on, { now: T0 })
-  mock.store(on, { pet: child({ laune: 50 }) })
+  mock.store(on, { pets: rosterOf(pet) })
   world(on)
   on('command.register', () => ({ value: { command: 'pet' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
 
+  return clock
+}
+
+// A unit of strokes computes its pictures.
+test('beside the prompt: the field, the thin bars, and a click that strokes', { timeoutMs: 60000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  // child() is a dragon: the cat of this test is asked for by its look.
+  mock.store(on, { pets: { v: 4, active: 'mauz', pets: { mauz: child({ laune: 50, look: 'mauz' }) } } })
+  world(on)
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
-  for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ ...CELL, surface })
-    const rows = async () =>
-      (await ui.findAll({ type: 'Text', in: 'figur' })).map(row => row.text)
-
-    expect(await rows()).toHaveLength(ROWS)
-    expect((await rows())[ROWS - 1]).toMatch(/^_+'u---u'_+w_$/)
-    // Two layers to a bar: `=` up to half, `#` over it from there.
-    expect(await ui.find({ type: 'Text', text: /^F #==== M / })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^E ##### H #####$/ })).toBeDefined()
-    expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
-
-    await ui.pointer({ type: 'down', x: 3, y: 1, button: 'left' })
-    expect(await rows()).toHaveLength(FX_ROWS + ROWS)
-    expect((await rows()).slice(0, FX_ROWS).join('')).toMatch(/♥/)
-    expect((await rows())[FX_ROWS]).toMatch(/<3/)
-
-    // The hearts fly off and the sign of the moment goes away again.
-    await clock.advance(3200)
-    expect(await rows()).toHaveLength(ROWS)
-    expect((await rows()).join('')).not.toMatch(/<3|♥/)
-    await ui.unmount()
-  }
-
-  // 50, played with once on each surface.
-  expect((await $.command.run(typed('status'))).text).toMatch(/Mood 70 /)
-
-  // It never draws into text: a cell with the recap beneath it stays empty.
   const ui = await $.ui.mount({ ...CELL, surface: 'terminal' })
-  const drawn = async () =>
-    (await ui.findAll({ type: 'Text', in: 'figur' })).map(row => row.text.trim())
-  await ui.resize({ columns: SCENE_WIDTH, rows: ROWS })
-  const head = (await drawn())[0] ?? ''
-  expect(head).toMatch(/^,[\\/]+,$/)
-  await ui.setBeneath([{ x: 0, y: 0, columns: 6, rows: 1, kind: 'conversation' }])
-  expect((await drawn())[0]).toBe(head.slice(4))
-  await ui.setBeneath([
-    { x: 0, y: 0, columns: SCENE_WIDTH, rows: 2, kind: 'conversation' },
-  ])
-  expect((await drawn()).slice(0, 2)).toEqual(['', ''])
-  expect((await drawn())[2]).not.toBe('')
-  await ui.setBeneath([])
-  expect((await drawn())[0]).toBe(head)
-  await ui.unmount()
+  const rows = async () => (await ui.findAll({ type: 'Text', in: 'figur' })).map(row => row.text)
 
-  // With no room for it the cell stays away.
-  const narrow = await $.ui.mount({
-    ...CELL,
-    surface: 'terminal',
-    props: { ...CELL.props, maxColumns: 8 },
-  })
-  expect(await narrow.findAll({ type: 'Text' })).toHaveLength(0)
-  await narrow.unmount()
+  expect(await rows()).toHaveLength(9)
+  expect((await rows())[6]).toMatch(/=o\.o=/)
+  expect(await ui.find({ type: 'Text', text: /^F ⠶⠶⠶⠤⠤ M / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^E ⠶⠶⠶⠶⠶ H ⠶⠶⠶⠶⠶$/ })).toBeDefined()
+
+  await ui.pointer({ type: 'down', x: 6, y: 6, button: 'left' })
+  await ui.pointer({ type: 'up', x: 6, y: 6, button: 'left' })
+  // A unit is 29 frames; its hearts are born on frames 5, 8, 11 and 14 and live 20 frames here.
+  await ui.advance(FRAME_MS * 12)
+  expect((await rows()).join('')).toMatch(/\^\.\^/)
+  expect((await rows()).join('')).toMatch(/♥/)
+  await ui.advance(FRAME_MS * 40)
+  expect((await rows()).join('')).not.toMatch(/♥|\^|<3/)
+  expect((await $.command.run(typed('status'))).text).toMatch(/Mood 60 /)
+
+  // A window without the focus holds the picture.
+  const held = await rows()
+  await ui.setWindowFocused(false)
+  await ui.advance(FRAME_MS * 600)
+  expect(await rows()).toEqual(held)
+  await ui.unmount()
+  void clock
 })
 
-test('the click module survives the props an older version drew with', async () => {
-  // A reload runs the new module once with what the old hooks last sent, and
-  // a throw there leaves the figure dead until the next reload.
-  const surface = {
-    elements: { Box: 'Box', Text: 'Text' },
-    beneath: [],
-    onPointer: () => () => undefined,
-    post: async () => undefined,
+// Draws the field in seven sizes.
+test('the field takes the room it gets, and stays away where there is none', { timeoutMs: 60000 }, async ($, on) => {
+  mock.clock(on, { now: T0 })
+  mock.store(on, { pets: { v: 4, active: 'mauz', pets: { mauz: kitten({ laune: 50 }) } } })
+  world(on)
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const size = async (props: object) => {
+    const ui = await $.ui.mount({ ...CELL, surface: 'terminal', props: { ...CELL.props, ...props } })
+    // Where there is no room, there is no field to look into.
+    const isThere = (await ui.find({ key: 'figur' })) !== undefined
+    const rows = isThere ? (await ui.findAll({ type: 'Text', in: 'figur' })).map(row => [...row.text].length) : []
+    await ui.unmount()
+    return [rows[0] ?? 0, rows.length]
+  }
+  expect(await size({ maxColumns: 40, floatColumns: 120, floatRows: 10 })).toEqual([20, 9])
+  expect(await size({ maxColumns: 40, floatColumns: 90, floatRows: 8 })).toEqual([20, 7])
+  expect(await size({ maxColumns: 52, floatColumns: 40, floatRows: 8 })).toEqual([20, 7])
+  expect(await size({ maxColumns: 40, floatColumns: 18, floatRows: 8 })).toEqual([15, 7])
+  expect(await size({ maxColumns: 40, floatColumns: 10, floatRows: 8 })).toEqual([0, 0])
+  expect(await size({ maxColumns: 16, floatColumns: 120, floatRows: 3 })).toEqual([15, 5])
+  expect(await size({ maxColumns: 14, floatColumns: 120, floatRows: 10 })).toEqual([0, 0])
+})
+
+/**
+ * A store in memory, as `mock.store` keeps one, that the test can look into:
+ * what it holds, and every key a write or a delete reached. While `isDown`
+ * answers true, every read rejects.
+ */
+function memory(on: On, entries: Record<string, unknown>, isDown = () => false) {
+  const held = new Map(Object.entries(entries).map(([key, value]) => [key, { value, version: 1 }]))
+  const touched = new Set<string>()
+  const versionOf = (key: string) => held.get(key)?.version ?? 0
+  on('store.get', (_, e) => {
+    if (isDown()) {
+      throw new Error('ELOCKED: the store is busy')
+    }
+
+    return { value: held.get(e.key)?.value, version: versionOf(e.key) }
+  })
+  on('store.set', (_, e) => {
+    const version = versionOf(e.key)
+
+    if (e.ifVersion !== undefined && e.ifVersion !== version) {
+      return { value: { isSet: false, version } }
+    }
+
+    held.set(e.key, { value: e.value, version: version + 1 })
+    touched.add(e.key)
+
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: version + 1 } }
+  })
+  on('store.delete', (_, e) => {
+    const version = versionOf(e.key)
+    touched.add(e.key)
+    held.delete(e.key)
+
+    return { value: e.ifVersion === undefined ? undefined : { isDeleted: true, version } }
+  })
+  on('store.keys', () => ({ value: [...held.keys()] }))
+
+  return {
+    valueOf: (key: string) => held.get(key)?.value,
+    touched,
+    /** Writes `value` under `key` as another session does: not one of this session's writes. */
+    put: (key: string, value: unknown) => {
+      held.set(key, { value, version: versionOf(key) + 1 })
+    },
+  }
+}
+
+test('the pets of version 3 move in once, and the old roster is left as it was', async ($, on) => {
+  const old = { v: 3, active: 'igel', pets: { igel: { ...child(), look: 'igel', name: 'Fussel' } } }
+  mock.clock(on, { now: T0 })
+  const store = memory(on, { roster: old })
+  world(on)
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect((await $.command.run(typed('status'))).text).toMatch(/^Fussel /)
+  expect(store.valueOf('pets')).toMatchObject({
+    v: 4,
+    active: 'drache',
+    pets: { drache: { name: 'Fussel', den: 'hedgehog' } },
+  })
+
+  // Once moved, the new roster is the one it reads: a second move would
+  // bring the old name back.
+  await $.command.run(typed('name Bolt'))
+  expect((await $.command.run(typed('status'))).text).toMatch(/^Bolt /)
+  expect(store.valueOf('pets')).toMatchObject({ pets: { drache: { name: 'Bolt' } } })
+
+  // The old keys are as they were: nothing written to them or deleted.
+  expect(store.valueOf('roster')).toEqual(old)
+  expect(store.touched.has('roster')).toBe(false)
+  expect(store.touched.has('pet')).toBe(false)
+})
+
+/** What a word about the pets answers while another version's pets are stored. */
+const LEFT_ALONE = 'These pets were saved by another version of pet, and this one leaves them as they are.'
+
+/** What a later version may leave under `pets`, none of it a roster this version reads. */
+const FOREIGN: [string, unknown][] = [
+  ['a roster of version 5', { v: 5, active: 'mauz', pets: { mauz: kitten() } }],
+  ['a kind this version does not know', { v: 4, active: 'mauz', pets: { mauz: kitten(), fuchs: { ...kitten(), look: 'fuchs' } } }],
+  ['a pet whose food is null', { v: 4, active: 'mauz', pets: { mauz: { ...kitten(), satt: null } } }],
+]
+
+for (const [what, pets] of FOREIGN) {
+  // Half an hour of ticks.
+  test(`pets another version saved (${what}) are left as they are, and so are the old keys`, { timeoutMs: 60000 }, async ($, on) => {
+    const old = { v: 3, active: 'igel', pets: { igel: { ...child(), look: 'igel', name: 'Fussel' } } }
+    const before = JSON.parse(JSON.stringify(pets)) as unknown
+    const clock = mock.clock(on, { now: T0 })
+    const store = memory(on, { pets, roster: old, pet: FIRST })
+    world(on)
+    on('command.register', () => ({ value: { command: 'pet' } }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('prompt.submit', (_, e) => ({ text: e.text }))
+    on('turn.complete', (_, e) => ({ text: e.answer }))
+
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.prompt.submit(written('hello'))
+    await $.turn.complete(turned(30_000, 900))
+    await clock.advance(30 * MIN)
+
+    for (const word of ['feed', 'pet', 'choose dog', 'name Bolt', 'status', '']) {
+      expect(`${word}: ${(await $.command.run(typed(word))).text}`).toBe(`${word}: ${LEFT_ALONE}`)
+    }
+
+    // The field draws nothing: there is nowhere to click.
+    const ui = await $.ui.mount({ ...CELL, surface: 'terminal' })
+    expect(await ui.find({ key: 'figur' })).toBeUndefined()
+    await ui.unmount()
+
+    // Nothing was written to any key: what another version saved stays as it was.
+    expect(store.valueOf('pets')).toEqual(before)
+    expect(store.valueOf('roster')).toEqual(old)
+    expect(store.valueOf('pet')).toEqual(FIRST)
+    expect([...store.touched]).toEqual([])
+  })
+}
+
+// A unit of strokes computes its pictures.
+test('pets another version saves while the field is drawn are left as they are: a click there writes nothing', { timeoutMs: 60000 }, async ($, on) => {
+  const newer = { v: 5, active: 'mauz', pets: { mauz: kitten() } }
+  const clock = mock.clock(on, { now: T0 })
+  const store = memory(on, { pets: rosterOf(kitten({ laune: 50 })) })
+  world(on)
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...CELL, surface: 'terminal' })
+  expect((await fieldOf(ui)()).join('')).toMatch(/=o\.o=/)
+
+  store.put('pets', newer)
+  store.touched.clear()
+  await ui.pointer({ type: 'down', x: 6, y: 6, button: 'left' })
+  await ui.pointer({ type: 'up', x: 6, y: 6, button: 'left' })
+  await ui.advance(FRAME_MS * 40)
+  await $.prompt.submit(written('hello'))
+  await $.turn.complete(turned(30_000, 900))
+  await clock.advance(2 * MIN)
+  expect((await $.command.run(typed('pet'))).text).toBe(LEFT_ALONE)
+  await ui.unmount()
+
+  expect(store.valueOf('pets')).toEqual(JSON.parse(JSON.stringify(newer)))
+  expect([...store.touched]).toEqual([])
+})
+
+test('a store that cannot be read at the start costs the first picture, never the command or the clock', async ($, on) => {
+  let isDown = true
+  const clock = mock.clock(on, { now: T0 })
+  memory(on, { pets: rosterOf(kitten()) }, () => isDown)
+  world(on)
+  let isOffered = false
+  on('command.register', () => {
+    isOffered = true
+
+    return { value: { command: 'pet' } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(isOffered).toBe(true)
+  const ui = await $.ui.mount({ ...BAND, surface: 'mobile' })
+  expect(await ui.find({ type: 'Text', text: 'Fussel' })).toBeUndefined()
+
+  // The store is back: the half-minute tick brings the pet in, and the command answers.
+  isDown = false
+  await clock.advance(30_000)
+  expect(await ui.find({ type: 'Text', text: 'Fussel' })).toBeDefined()
+  expect((await $.command.run(typed('status'))).text).toMatch(/^Fussel \(child/)
+  await ui.unmount()
+})
+
+test('an adopted dragon keeps its notes where the hedgehog kept them', async ($, on) => {
+  const old = { v: 3, active: 'igel', pets: { igel: { ...child(), look: 'igel' } } }
+  const den = `${HOME}/Documents/Pet/hedgehog`
+  mock.clock(on, { now: T0 })
+  mock.store(on, { roster: old })
+  const disk = world(on, { ...demo(), [`${den}/demo/.pet/notes.json`]: JSON.stringify(KNOWN) })
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('tool.call', () => ({ result: {} }))
+
+  await $.session.start({ cwd: DEMO_CWD, surface: 'terminal', isInteractive: true })
+
+  // What it noted as a hedgehog is how good it is here.
+  expect((await $.command.run(typed('status'))).text).toMatch(
+    /^Craft 1 · Scout 1 · Grit 1 · Focus 1 · Bond 0 · builder, level 4 in demo$/m,
+  )
+
+  // And what it learns now goes there too.
+  await $.tool.call({ tool: 'Read', file_path: `${DEMO}/src/c.ts` })
+  await $.turn.complete(answered(100))
+  expect(disk.get(`${den}/demo/Places.md`)).toContain('`src/c.ts`')
+  expect([...disk.keys()].filter(path => path.includes('/Pet/dragon/'))).toEqual([])
+  expect((await $.command.run(typed('notes'))).text).toMatch(
+    /^Here, in demo: .* Vault: C:\/Users\/me\/Documents\/Pet\/hedgehog\/demo$/m,
+  )
+})
+
+test('it never draws into text: a cell of the field with text beneath it stays empty', async ($, on) => {
+  nest(on, kitten({ laune: 50 }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...CELL, surface: 'terminal' })
+  const rows = fieldOf(ui)
+  await ui.resize({ columns: 20, rows: 9 })
+  const full = await rows()
+  expect(full[6]).toMatch(/=o\.o=/)
+
+  await ui.setBeneath([{ x: 0, y: 6, columns: 6, rows: 1, kind: 'conversation' }])
+  expect((await rows())[6]).toBe(`${' '.repeat(6)}${(full[6] ?? '').slice(6)}`)
+  await ui.setBeneath([{ x: 0, y: 5, columns: 20, rows: 2, kind: 'conversation' }])
+  expect((await rows()).slice(5, 7)).toEqual([' '.repeat(20), ' '.repeat(20)])
+  expect((await rows())[7]).toBe(full[7])
+  await ui.setBeneath([])
+  expect(await rows()).toEqual(full)
+  await ui.unmount()
+})
+
+// Runs seventy seconds of frames.
+test('with less motion it sits still, and a click shows glad eyes and a heart', { timeoutMs: 60000 }, async ($, on) => {
+  nest(on, kitten({ laune: 50 }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...CELL, surface: 'terminal' })
+  const rows = fieldOf(ui)
+  await ui.setMotionReduced(true)
+
+  // A click at once, before the clock has ticked since: it is a click, never a rub.
+  await ui.pointer({ type: 'down', x: 6, y: 6, button: 'left' })
+  await ui.pointer({ type: 'up', x: 6, y: 6, button: 'left' })
+  await ui.advance(FRAME_MS)
+  expect((await rows()).join('')).toMatch(/=\^\.\^=/)
+  expect((await rows()).join('')).toMatch(/♥/)
+  expect((await $.command.run(typed('status'))).text).toMatch(/Mood 60 /)
+
+  await ui.advance(FRAME_MS * 10)
+  const still = await rows()
+  expect(still.join('')).toMatch(/=o\.o=/)
+  expect(still.join('')).not.toMatch(/♥/)
+  await ui.advance(70_000)
+  expect(await rows()).toEqual(still)
+  await ui.unmount()
+})
+
+// Plays a meal frame by frame, computing its pictures.
+test('a turn that feeds it starts the meal scene from the next frame; within a minute there is no second', { timeoutMs: 60000 }, async ($, on) => {
+  nest(on, kitten({ laune: 50 }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...CELL, surface: 'terminal' })
+  const rows = fieldOf(ui)
+  await ui.advance(FRAME_MS)
+  const sitting = await rows()
+  expect(sitting.join('')).toMatch(/=o\.o=/)
+
+  await $.turn.complete(turned(30_000))
+  await ui.advance(FRAME_MS)
+  // The bowl stands beside it, and its face leaves the seat for it.
+  expect((await rows()).slice(7)).not.toEqual(sitting.slice(7))
+  await ui.advance(FRAME_MS * 20)
+  expect((await rows()).join('')).not.toMatch(/=.\..=/)
+  // The scene is 80 frames; then it sits again.
+  await ui.advance(FRAME_MS * 60)
+  expect((await rows()).join('')).toMatch(/=o\.o=/)
+
+  // The next meal so soon is a meal, and no scene.
+  await $.turn.complete(turned(15_000))
+  await ui.advance(FRAME_MS * 21)
+  expect((await rows()).join('')).toMatch(/=o\.o=/)
+  await ui.unmount()
+})
+
+// Plays a meal frame by frame.
+test('the meal that fills it plays to its end, and then it sits asleep', { timeoutMs: 60000 }, async ($, on) => {
+  nest(on, kitten({ satt: 85, laune: 50 }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...CELL, surface: 'terminal' })
+  const rows = fieldOf(ui)
+  await ui.advance(FRAME_MS)
+  expect((await rows()).join('')).toMatch(/=o\.o=/)
+
+  // The meal and the sleep come in one write: the field sees them together.
+  await $.turn.complete(turned(30_000))
+  expect((await $.command.run(typed('status'))).text).toMatch(/is asleep\. Food 100 /)
+  await ui.advance(FRAME_MS * 21)
+  expect((await rows()).join('')).not.toMatch(/=.\..=/)
+  await ui.advance(FRAME_MS * 60)
+  expect((await rows()).join('')).toMatch(/=-\.-=/)
+  await ui.unmount()
+})
+
+// Waits sixteen minutes, then plays a meal frame by frame.
+test('a prompt wakes it from the sleep of idleness, and a meal after that plays awake', { timeoutMs: 60000 }, async ($, on) => {
+  const clock = nest(on, kitten({ satt: 40 }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...CELL, surface: 'terminal' })
+  const rows = fieldOf(ui)
+  await clock.advance(16 * MIN)
+  await ui.advance(FRAME_MS)
+  expect((await $.command.run(typed('status'))).text).toMatch(/is asleep\./)
+  expect((await rows()).join('')).toMatch(/=-\.-=/)
+
+  // The prompt wakes it and feeds it nothing.
+  await $.prompt.submit(written('good morning'))
+  await ui.advance(FRAME_MS)
+  expect((await $.command.run(typed('status'))).text).toMatch(/is fine\. Food 40 /)
+  expect((await rows()).join('')).toMatch(/=o\.o=/)
+
+  await $.turn.complete(turned(30_000))
+  await ui.advance(FRAME_MS * 21)
+  expect((await rows()).join('')).not.toMatch(/=.\..=/)
+  await ui.advance(FRAME_MS * 60)
+  expect((await $.command.run(typed('status'))).text).not.toMatch(/is asleep/)
+
+  // Awake it sits with open eyes, but for a blink.
+  const sat: string[] = []
+
+  for (let n = 0; n < 12; n++) {
+    sat.push((await rows()).join(''))
+    await ui.advance(FRAME_MS)
   }
 
-  for (const props of [
+  expect(sat.some(picture => /=o\.o=/.test(picture))).toBe(true)
+  await ui.unmount()
+})
+
+/** A session whose state the test sets: `$.session.info()` answers it. */
+function sessionAt(on: On) {
+  const state = { status: 'idle' as 'busy' | 'waiting' | 'idle' }
+  on('session.info', () => ({ value: { transcriptPath: '', state: { status: state.status } } }))
+
+  return state
+}
+
+// Twenty minutes of half-minute ticks.
+test('a session at work is no idleness: a long turn does not put it to sleep, and its end feeds it', async ($, on) => {
+  const clock = nest(on, kitten({ satt: 40 }))
+  const session = sessionAt(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const status = async () => (await $.command.run(typed('status'))).text
+
+  await $.prompt.submit(written('go'))
+  session.status = 'busy'
+  await clock.advance(20 * MIN)
+  expect(await status()).not.toMatch(/is asleep/)
+
+  // The turn ends having read 30 000 tokens and written none: twenty points.
+  await $.turn.complete(turned(30_000))
+  expect(await status()).not.toMatch(/is asleep/)
+  expect(await status()).toMatch(/Food 60 /)
+})
+
+// Twenty minutes of half-minute ticks.
+test('a session that waits on the person is idle: it falls asleep, and the turn that ends then feeds nothing', async ($, on) => {
+  const clock = nest(on, kitten({ satt: 40 }))
+  const session = sessionAt(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const status = async () => (await $.command.run(typed('status'))).text
+
+  await $.prompt.submit(written('go'))
+  session.status = 'idle'
+  await clock.advance(20 * MIN)
+  expect(await status()).toMatch(/is asleep/)
+  await $.turn.complete(turned(30_000))
+  expect(await status()).toMatch(/is asleep\. Food 40 /)
+
+  // Waiting on the person is no work either.
+  session.status = 'waiting'
+  await clock.advance(20 * MIN)
+  expect(await status()).toMatch(/is asleep\. Food 40 /)
+})
+
+// Sixteen minutes of ticks, then ten more.
+test('one that is already asleep from idleness when the session becomes busy sleeps on', async ($, on) => {
+  const clock = nest(on, kitten({ satt: 40 }))
+  const session = sessionAt(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const status = async () => (await $.command.run(typed('status'))).text
+
+  await clock.advance(16 * MIN)
+  expect(await status()).toMatch(/is asleep/)
+  session.status = 'busy'
+  await clock.advance(10 * MIN)
+  expect(await status()).toMatch(/is asleep/)
+})
+
+// Plays a meal, a unit of the sleeper and a second meal.
+test('asleep after a full meal it is not fed; a click wakes it, and then it eats', { timeoutMs: 60000 }, async ($, on) => {
+  nest(on, kitten({ satt: 85, laune: 50 }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...CELL, surface: 'terminal' })
+  const rows = fieldOf(ui)
+  const status = async () => (await $.command.run(typed('status'))).text
+  await ui.advance(FRAME_MS)
+
+  expect((await $.command.run(typed('feed'))).text).toBe('Fussel is full and nods off.')
+  await ui.advance(FRAME_MS * 81)
+  expect(await status()).toMatch(/is asleep\. Food 100 /)
+  expect((await rows()).join('')).toMatch(/=-\.-=/)
+
+  // What the model writes eats at it asleep (5 a turn), and what it reads feeds nothing.
+  for (let turn = 0; turn < 3; turn++) {
+    await $.turn.complete(turned(900_000, 2500))
+  }
+
+  expect(await status()).toMatch(/is asleep\. Food 85 /)
+  expect((await $.command.run(typed('feed'))).text).toBe('Fussel is asleep. Stroke it awake first.')
+  expect(await status()).toMatch(/is asleep\. Food 85 /)
+  const sleeping = await rows()
+
+  // A click wakes it, and the unit of the sleeper plays: one pull, only the ears, no hearts, the eyes
+  // closed to its last picture. Only then it sits with open eyes.
+  await ui.pointer({ type: 'down', x: 6, y: 6, button: 'left' })
+  await ui.pointer({ type: 'up', x: 6, y: 6, button: 'left' })
+  expect(await status()).not.toMatch(/is asleep/)
+  const unit: string[] = []
+
+  for (let k = 1; k < strokeOf('schlaf').length; k++) {
+    await ui.advance(FRAME_MS)
+    unit.push((await rows()).join('\n'))
+  }
+
+  expect(unit.some(picture => picture !== sleeping.join('\n'))).toBe(true)
+  expect(unit.filter(picture => /♥/.test(picture))).toEqual([])
+  expect(unit.filter(picture => !/=-\.-=/.test(picture))).toEqual([])
+
+  const sat: string[] = []
+
+  for (let n = 0; n < 12; n++) {
+    await ui.advance(FRAME_MS)
+    sat.push((await rows()).join(''))
+  }
+
+  expect(sat.filter(picture => /♥/.test(picture))).toEqual([])
+  expect(sat.some(picture => /=o\.o=/.test(picture))).toBe(true)
+
+  // Now it can be fed, and the last portion fills it.
+  expect((await $.command.run(typed('feed'))).text).toBe('Fussel is full and nods off.')
+  expect(await status()).toMatch(/is asleep\. Food 100 /)
+  await ui.unmount()
+})
+
+test('the drawing module never throws, whatever it is handed and in whatever order', async () => {
+  // A reload runs the new module once with what the old hooks last sent, and
+  // a throw there leaves the field dead until the next reload.
+  const timers: (() => void)[] = []
+  const posted: unknown[] = []
+  let point: (event: unknown) => void = () => undefined
+  const surface = {
+    elements: { Box: 'Box', Text: 'Text' },
+    state: undefined as number | undefined,
+    setState: (n: number) => {
+      surface.state = n
+    },
+    columns: 20,
+    rows: 9,
+    beneath: [],
+    isWindowFocused: true,
+    isMotionReduced: false,
+    every: (_: number, fn: () => void) => {
+      timers.push(fn)
+
+      return () => undefined
+    },
+    onPointer: (fn: (event: unknown) => void) => {
+      point = fn
+
+      return () => undefined
+    },
+    onKey: () => () => undefined,
+    post: (data: unknown) => {
+      posted.push(data)
+    },
+  }
+  const field = { animal: 'katze', isEgg: false, mood: 'normal', cols: 20, rows: 9, sign: '', meals: 0, stars: 0, strokes: 0 }
+  const draw = (props: unknown) => Figur(props as never, surface as never)
+  const tick = () => timers.forEach(fn => fn())
+  const junk = [
     {},
     { rows: [' /\\ ', '(  )'], tick: 3, height: 8 },
     { rows: null, above: 'x' },
     { rows: [1, null], above: [undefined] },
-  ]) {
-    let thrown: unknown
+    null,
+    'cat',
+    { ...field, animal: 'mauz' },
+    { ...field, cols: 12 },
+    { ...field, meals: Number.NaN },
+  ]
 
-    try {
-      Figur(props as never, surface as never)
-    } catch (error) {
-      thrown = error
-    }
-
-    expect(thrown).toBeUndefined()
+  // Props that are none draw nothing and start nothing.
+  for (const props of junk) {
+    expect(() => draw(props)).not.toThrow()
   }
+
+  expect(timers).toHaveLength(0)
+
+  // Pointer events and ticks in any order, around props that come and go.
+  const events = [
+    { type: 'up', x: 6, y: 6, button: 'left' },
+    { type: 'move', x: 7, y: 6 },
+    { type: 'move', x: Number.NaN, y: 6, button: 'left' },
+    { type: 'down', x: Number.POSITIVE_INFINITY, y: 6, button: 'left' },
+    { type: 'leave', x: -3, y: 40 },
+    null,
+    'down',
+    {},
+    { type: 'down', x: 6, y: 6, button: 'left' },
+    { type: 'move', x: 30, y: -4, button: 'left' },
+    { type: 'up', x: 30, y: -4, button: 'left' },
+  ]
+
+  expect(() => draw(field)).not.toThrow()
+  expect(timers).toHaveLength(1)
+
+  for (const [n, event] of events.entries()) {
+    expect(() => point(event)).not.toThrow()
+    expect(() => tick()).not.toThrow()
+    expect(() => draw(n % 3 === 0 ? junk[n % junk.length] : { ...field, rows: n % 2 === 0 ? 9 : 5, isEgg: n === 4 })).not.toThrow()
+    expect(() => point(event)).not.toThrow()
+  }
+
+  // Each press on the figure is one stroke, told as one; the clock was started once.
+  expect(posted.length).toBeGreaterThan(0)
+  expect(posted.every(data => JSON.stringify(data) === '{"stroke":true}')).toBe(true)
+  expect(timers).toHaveLength(1)
 })
 
 test('above the prompt where no cell is drawn, a button only when asked for', async ($, on) => {
@@ -1856,12 +2533,13 @@ test('above the prompt where no cell is drawn, a button only when asked for', as
     const ui = await $.ui.mount({ ...BAND, surface })
 
     expect(await ui.find({ type: 'Text', text: /Fussel · child · lore 30 · sick/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Food   ===--' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Mood   =====' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Energy #####' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Health -----' })).toBeDefined()
-    // A sick creature stands in the rain.
-    expect(await ui.find({ type: 'Text', text: /~~$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Food   ⠶⠦⠤⠤⠤' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Mood   ⠶⠶⠦⠤⠤' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Energy ⠶⠶⠶⠶⠶' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Health ⠤⠤⠤⠤⠤' })).toBeDefined()
+    // A sick creature has crossed eyes, and the sign of it beside its head.
+    expect(await ui.find({ type: 'Text', text: /^ ⠢⡇x x⢸⠔ {7}$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^ ⠘⡦⣀⣀⣀⢴⠃ {4}\+ {2}$/ })).toBeDefined()
     expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
     await ui.unmount()
   }
@@ -1875,8 +2553,9 @@ test('above the prompt where no cell is drawn, a button only when asked for', as
   const shown = await $.command.run(typed('actions on'))
   expect(shown.text).toMatch(/above the prompt/)
   expect(await band.findAll({ type: 'Button' })).toHaveLength(1)
+  expect((await band.find({ key: 'pet' }))?.text).toBe('Pet')
   expect(await band.find({ type: 'Text', text: /Fussel/ })).toBeUndefined()
-  await band.press({ key: 'play' })
+  await band.press({ key: 'pet' })
   expect((await $.command.run(typed('status'))).text).toMatch(/Mood 60 /)
 
   // And the person may have the band instead of the cell.
@@ -1887,6 +2566,77 @@ test('above the prompt where no cell is drawn, a button only when asked for', as
   expect(await band.findAll({ type: 'Button' })).toHaveLength(1)
   await cell.unmount()
   await band.unmount()
+})
+
+// A unit of strokes computes its pictures.
+test('a stroke by command is counted for the field, which plays it once', { timeoutMs: 60000 }, async ($, on) => {
+  nest(on, kitten({ laune: 50 }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...CELL, surface: 'terminal' })
+  const rows = fieldOf(ui)
+  await ui.advance(FRAME_MS)
+  expect((await rows()).join('')).toMatch(/=o\.o=/)
+
+  expect((await $.command.run(typed('pet'))).text).toBe('Fussel leans into your hand.')
+  await ui.advance(FRAME_MS * 12)
+  expect((await rows()).join('')).toMatch(/♥/)
+  await ui.advance(FRAME_MS * 40)
+  expect((await rows()).join('')).not.toMatch(/♥/)
+  // Played once, counted once.
+  expect((await $.command.run(typed('status'))).text).toMatch(/Mood 60 /)
+  await ui.unmount()
+})
+
+test('a turn feeds it by what was read and written, and /pet feed gives a portion', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  mock.store(on, { pets: { v: 4, active: 'drache', pets: { drache: child({ satt: 40 }) } } })
+  world(on)
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const needs = async () => (await $.command.run(typed('status'))).text
+  const turn = (usage: Partial<ReturnType<typeof answered>['usage']>, agentId?: string) =>
+    $.turn.complete({
+      ...answered(0),
+      ...(agentId === undefined ? {} : { agentId }),
+      usage: { ...answered(0).usage, input_tokens: 0, ...usage },
+    })
+
+  // A prompt is no food any more.
+  await $.prompt.submit(written('x'.repeat(300)))
+  expect(await needs()).toMatch(/Food 40 /)
+
+  // Read 30 000, wrote 4000: twelve points. What the cache wrote was read; what it served was not.
+  await turn({
+    input_tokens: 3000,
+    cache_creation_input_tokens: 27_000,
+    cache_read_input_tokens: 900_000,
+    output_tokens: 4000,
+  })
+  expect(await needs()).toMatch(/Food 52 /)
+  await turn({ cache_read_input_tokens: 900_000, output_tokens: 2000 })
+  expect(await needs()).toMatch(/Food 48 /)
+  // A subagent's turn is none of its food.
+  await turn({ input_tokens: 90_000 }, 'a1')
+  expect(await needs()).toMatch(/Food 48 /)
+
+  // By hand: a portion, with the line of a meal.
+  expect((await $.command.run(typed('feed'))).text).toMatch(/Fussel munches\./)
+  expect(await needs()).toMatch(/Food 68 /)
+
+  // Full, it sleeps; asleep it is not fed and still gets hungry; a stroke wakes it, and then it eats.
+  await $.command.run(typed('feed'))
+  expect((await $.command.run(typed('feed'))).text).toMatch(/Fussel is full and nods off\./)
+  expect((await $.command.run(typed('feed'))).text).toMatch(/Fussel is asleep\. Stroke it awake first\./)
+  await turn({ input_tokens: 90_000, output_tokens: 1000 })
+  expect(await needs()).toMatch(/Food 98 /)
+  expect((await $.command.run(typed('pet'))).text).toMatch(/Fussel wakes under your hand\./)
+  expect((await $.command.run(typed('feed'))).text).toMatch(/Fussel is full and nods off\./)
+  void clock
 })
 
 test('a first start lays an egg, the first thing it learns hatches it, and the command names it', async ($, on) => {
@@ -1900,20 +2650,24 @@ test('a first start lays an egg, the first thing it learns hatches it, and the c
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
+  // A new nest begins with the cat.
   const ui = await $.ui.mount({ ...BAND, surface: 'mobile' })
-  expect(await ui.find({ type: 'Text', text: /^Fussel · egg$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Mauz · egg$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: bandRows(eggRows(false), '')[1] })).toBeDefined()
 
   // Time alone hatches nothing.
   await clock.advance(10 * MIN)
-  expect(await ui.find({ type: 'Text', text: /^Fussel · egg$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Mauz · egg$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /The egg is wobbling/ })).toBeDefined()
   expect((await $.command.run(typed('status'))).text).toMatch(/^The egg lies in the nest\. It hatches when it has learned/)
+  expect((await $.command.run(typed('feed'))).text).toBe('Nothing stirs in the egg yet.')
+  await clock.advance(9000)
 
   // Looking around teaches it nothing; the first program it sees run is the
   // first thing it knows.
   await $.tool.call({ tool: 'Bash', command: 'ls' })
   await $.turn.complete(answered(10))
-  expect(await ui.find({ type: 'Text', text: /^Fussel · egg$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Mauz · egg$/ })).toBeDefined()
   await $.tool.call({ tool: 'Bash', command: 'git status' })
   await $.turn.complete(answered(10))
   expect(await ui.find({ type: 'Text', text: /hatched/ })).toBeDefined()
@@ -1923,16 +2677,18 @@ test('a first start lays an egg, the first thing it learns hatches it, and the c
   expect(await ui.find({ type: 'Text', text: /Wuschel/ })).toBeDefined()
 
   // Another kind is another pet: an egg of its own, under its own name.
-  expect((await $.command.run(typed('choose igel'))).text).toMatch(/hedgehog, cat, bird, dog/)
-  expect((await $.command.run(typed('choose cat'))).text).toBe('An egg lies in the nest: a cat.')
-  expect(await ui.find({ type: 'Text', text: 'An egg lies in the nest: a cat.' })).toBeDefined()
+  expect((await $.command.run(typed('choose igel'))).text).toBe(
+    'Choose one of: cat, dog, mouse, rabbit, eagle, phoenix, dragon.',
+  )
+  expect((await $.command.run(typed('choose dog'))).text).toBe('An egg lies in the nest: a dog.')
+  expect(await ui.find({ type: 'Text', text: 'An egg lies in the nest: a dog.' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /The egg is wobbling/ })).toBeDefined()
-  expect((await $.command.run(typed('choose hedgehog'))).text).toBe('Wuschel is with you again.')
-  expect((await $.command.run(typed('choose hedgehog'))).text).toBe('Wuschel is already with you.')
+  expect((await $.command.run(typed('choose cat'))).text).toBe('Wuschel is with you again.')
+  expect((await $.command.run(typed('choose cat'))).text).toBe('Wuschel is already with you.')
   expect(await ui.find({ type: 'Text', text: /Wuschel/ })).toBeDefined()
 
   const fed = await $.command.run(typed('feed'))
-  expect(fed.text).toMatch(/every prompt/)
+  expect(fed.text).toBe('Wuschel munches.')
 
   // Where no pane can be shown, the bare command says how it is instead.
   expect((await $.command.run(typed(''))).text).toMatch(/^Wuschel \(baby, lore 1\) is /)
@@ -1941,6 +2697,67 @@ test('a first start lays an egg, the first thing it learns hatches it, and the c
   expect(hidden.text).toMatch(/hidden/)
   expect(await ui.findAll({ type: 'Text' })).toHaveLength(0)
   await ui.unmount()
+})
+
+/** Names an object answers to without owning them: no kind, no place. */
+const INHERITED = ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf']
+
+test('choose takes the names of kinds only: what an object answers to leaves the pets as they were', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const store = memory(on, { pets: rosterOf(kitten({ name: 'Mimi' })) })
+  world(on)
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect((await $.command.run(typed('status'))).text).toMatch(/^Mimi /)
+  const before = structuredClone(store.valueOf('pets'))
+
+  for (const word of INHERITED) {
+    expect((await $.command.run(typed(`choose ${word}`))).text).toBe(
+      'Choose one of: cat, dog, mouse, rabbit, eagle, phoenix, dragon.',
+    )
+    expect(store.valueOf('pets')).toEqual(before)
+  }
+
+  expect((await $.command.run(typed('status'))).text).toMatch(/^Mimi /)
+  expect(store.valueOf('pets')).toEqual(before)
+})
+
+test('place takes side and top only: what an object answers to leaves the place as it was', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const store = memory(on, { pets: rosterOf(kitten()) })
+  world(on)
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect((await $.command.run(typed('place top'))).text).toBe('The pet now sits in the row above the prompt.')
+  const before = structuredClone(store.valueOf('prefs'))
+
+  for (const word of INHERITED) {
+    expect((await $.command.run(typed(`place ${word}`))).text).toBe(
+      'Choose one of: side (beside the prompt), top (the row above the prompt).',
+    )
+    expect(store.valueOf('prefs')).toEqual(before)
+  }
+})
+
+test('choose: the English names, and hedgehog and bird for the dragon and the eagle', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  mock.store(on)
+  world(on)
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  expect((await $.command.run(typed('choose hedgehog'))).text).toBe('An egg lies in the nest: a dragon.')
+  expect((await $.command.run(typed('choose dragon'))).text).toBe('Fauch is already with you.')
+  expect((await $.command.run(typed('choose bird'))).text).toBe('An egg lies in the nest: an eagle.')
+  expect((await $.command.run(typed('choose Eagle'))).text).toBe('Aar is already with you.')
+  expect((await $.command.run(typed('choose mouse'))).text).toBe('An egg lies in the nest: a mouse.')
+  expect((await $.command.run(typed('choose rabbit'))).text).toBe('An egg lies in the nest: a rabbit.')
+  expect((await $.command.run(typed('choose phoenix'))).text).toBe('An egg lies in the nest: a phoenix.')
+  expect((await $.command.run(typed('help'))).text).toMatch(/choose <cat\|dog\|mouse\|rabbit\|eagle\|phoenix\|dragon> \| pet \|/)
 })
 
 test('several pets: one is with you, and time stands still for the others', async ($, on) => {
@@ -1963,7 +2780,7 @@ test('several pets: one is with you, and time stands still for the others', asyn
   expect(await status()).toMatch(/^The egg lies in the nest/)
 
   // Fussel is as it was when it went to rest: ten minutes awake would have bored it.
-  expect((await $.command.run(typed('choose hedgehog'))).text).toBe('Fussel is with you again.')
+  expect((await $.command.run(typed('choose dragon'))).text).toBe('Fussel is with you again.')
   expect(await status()).toMatch(/^Fussel \(child, lore 30\) is fine\. Food 60 · Mood 60 /)
 
   // And with the person again, its time runs on.
@@ -1973,7 +2790,36 @@ test('several pets: one is with you, and time stands still for the others', asyn
   expect(await status()).toMatch(/^The egg lies in the nest/)
 })
 
-test('the cards: one for each kind, and a press chooses the pet to raise', async ($, on) => {
+/** How many cards stand in each row of the cards as drawn. */
+async function cardsPerRow(ui: { drawn: () => Promise<unknown> }): Promise<number[]> {
+  const counts: number[] = []
+  const keyOf = (node: unknown): string => {
+    const element = node as { key?: unknown; props?: { key?: unknown } }
+
+    return String(element.key ?? element.props?.key ?? '')
+  }
+  const walk = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null) {
+      return
+    }
+
+    const children = (node as { children?: unknown }).children
+    const list: unknown[] = Array.isArray(children) ? children : []
+    const cards = list.filter(one => keyOf(one).startsWith('card-'))
+
+    if (cards.length > 0) {
+      counts.push(cards.length)
+    }
+
+    list.forEach(walk)
+  }
+
+  walk(await ui.drawn())
+
+  return counts
+}
+
+test('the cards: seven kinds, a preview where none was laid, and a press chooses the pet to raise', async ($, on) => {
   mock.clock(on, { now: T0 })
   mock.store(on, {
     pet: child({
@@ -2005,7 +2851,7 @@ test('the cards: one for each kind, and a press chooses the pet to raise', async
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
   // The bare command opens them, over the whole window, with the keys.
-  expect((await $.command.run(typed(''))).text).toMatch(/^The cards are open/)
+  expect((await $.command.run(typed(''))).text).toBe('The cards are open: 1 to 7 chooses the pet to raise, Esc closes.')
   expect(opened).toEqual(['pets full focus'])
 
   // Where the pane is not placed, it says how the pet is instead.
@@ -2017,43 +2863,59 @@ test('the cards: one for each kind, and a press chooses the pet to raise', async
   for (const surface of ['terminal', 'desktop', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...CARDS, surface })
 
-    expect(await ui.find({ type: 'Text', text: 'hedgehog · with you' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'cat · not laid yet' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'bird · not laid yet' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'dog · not laid yet' })).toBeDefined()
-    // How good it is where it last worked, in the two layers of the bars.
+    expect(await ui.find({ type: 'Text', text: 'dragon · with you' })).toBeDefined()
+
+    for (const kind of ['cat', 'dog', 'mouse', 'rabbit', 'eagle', 'phoenix']) {
+      expect(await ui.find({ type: 'Text', text: `${kind} · not laid yet` })).toBeDefined()
+    }
+
+    // A kind with no pet shows its grown figure, dimmed, as it sits.
+    for (const animal of ['katze', 'hund', 'phoenix'] as const) {
+      const preview = await ui.find({ type: 'Text', text: bandRows(restRows(FIGURES[animal], 'normal', 0), '')[2] })
+      expect(preview?.props.dimColor).toBe(true)
+    }
+
+    // How good it is where it last worked, in thin bars.
     expect(await ui.find({ type: 'Text', text: 'skills in demo' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Craft ===-- 3   Scout ----- 0 ' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Grit  ###== 8   Focus ----- 0 ' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Bond  =---- 1 ' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: `Craft ${bar(30)} 3   Scout ${bar(0)} 0 ` })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: `Grit  ${bar(80)} 8   Focus ${bar(0)} 0 ` })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: `Bond  ${bar(10)} 1 ` })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: 'lore 30' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: 'fighter 12' })).toBeDefined()
     // What its history made of it, and what its kind takes to.
     expect(await ui.find({ type: 'Text', text: 'plucky · learns Grit fastest' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: 'learns Scout fastest' })).toBeDefined()
-    expect(await ui.findAll({ type: 'Text', text: /^Craft ----- 0 / })).toHaveLength(3)
+    expect(await ui.findAll({ type: 'Text', text: /^Craft ⠤⠤⠤⠤⠤ 0 / })).toHaveLength(6)
     expect(await ui.findAll({ type: 'Button' })).toHaveLength(LOOKS.length + 1)
-    expect((await ui.find({ key: 'choose-igel' }))?.text).toMatch(/Keep/)
-    expect((await ui.find({ key: 'choose-piep' }))?.text).toMatch(/Hatch/)
+    expect((await ui.find({ key: 'choose-drache' }))?.text).toMatch(/Keep/)
+    expect((await ui.find({ key: 'choose-adler' }))?.text).toMatch(/Hatch/)
+
+    for (const [index, look] of LOOKS.entries()) {
+      expect((await ui.find({ key: `choose-${look}` }))?.props.hotkey).toBe(String(index + 1))
+    }
+
     await ui.unmount()
   }
 
   // A press on a card makes that kind the one to raise, and the cards close.
   const ui = await $.ui.mount({ ...CARDS, surface: 'terminal' })
-  await ui.press({ key: 'choose-piep' })
+  await ui.press({ key: 'choose-adler' })
   expect(closed).toEqual(['pets'])
-  expect(await ui.find({ type: 'Text', text: 'bird · with you' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'hedgehog · resting' })).toBeDefined()
-  expect((await ui.find({ key: 'choose-igel' }))?.text).toMatch(/Choose/)
-  expect((await ui.find({ key: 'choose-piep' }))?.text).toMatch(/Keep/)
+  expect(await ui.find({ type: 'Text', text: 'eagle · with you' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'dragon · resting' })).toBeDefined()
+  // The egg it laid lies on its card.
+  expect(await ui.find({ type: 'Text', text: bandRows(eggRows(false), '')[2] })).toBeDefined()
+  expect((await ui.find({ key: 'choose-drache' }))?.text).toMatch(/Choose/)
+  expect((await ui.find({ key: 'choose-adler' }))?.text).toMatch(/Keep/)
   // Fussel sleeps on its card and keeps what it learned.
-  expect(await ui.find({ type: 'Text', text: 'Grit  ###== 8   Focus ----- 0 ' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: bandRows(restRows(FIGURES.drache, 'schlaf', 0), '')[1] })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: `Grit  ${bar(80)} 8   Focus ${bar(0)} 0 ` })).toBeDefined()
   expect((await $.command.run(typed('status'))).text).toMatch(/^The egg lies in the nest/)
 
-  await ui.press({ key: 'choose-igel' })
-  expect(await ui.find({ type: 'Text', text: 'hedgehog · with you' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'bird · resting' })).toBeDefined()
-  expect((await ui.find({ key: 'choose-piep' }))?.text).toMatch(/Choose/)
+  await ui.press({ key: 'choose-drache' })
+  expect(await ui.find({ type: 'Text', text: 'dragon · with you' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'eagle · resting' })).toBeDefined()
+  expect((await ui.find({ key: 'choose-adler' }))?.text).toMatch(/Choose/)
 
   // The pet can be put away from here too.
   const band = await $.ui.mount({ ...BAND, surface: 'mobile' })
@@ -2063,21 +2925,30 @@ test('the cards: one for each kind, and a press chooses the pet to raise', async
   await ui.press({ key: 'hide' })
   expect(await band.find({ type: 'Text', text: /Fussel/ })).toBeDefined()
   await band.unmount()
+
+  // Four to a row and three below; where three fit, three, two and two; where two, two, two, two and one.
+  expect(await cardsPerRow(ui)).toEqual([4, 3])
   await ui.unmount()
 
-  // A narrow seat stacks the cards; nothing is lost.
-  const narrow = await $.ui.mount({
-    ...CARDS,
-    surface: 'terminal',
-    props: { ...CARDS.props, placement: 'inline', bodyColumns: 60 },
-  })
-  expect(await narrow.findAll({ type: 'Button' })).toHaveLength(LOOKS.length + 1)
-  await narrow.unmount()
+  for (const [columns, rows] of [
+    [110, [3, 2, 2]],
+    [74, [2, 2, 2, 1]],
+    [60, [1, 1, 1, 1, 1, 1, 1]],
+  ] as const) {
+    const narrow = await $.ui.mount({
+      ...CARDS,
+      surface: 'terminal',
+      props: { ...CARDS.props, placement: 'inline', bodyColumns: columns },
+    })
+    expect(await cardsPerRow(narrow)).toEqual([...rows])
+    expect(await narrow.findAll({ type: 'Button' })).toHaveLength(LOOKS.length + 1)
+    await narrow.unmount()
+  }
 })
 
 test('while the model thinks the creature thinks along', async ($, on) => {
   mock.clock(on, { now: T0 })
-  mock.store(on, { pet: child() })
+  mock.store(on, { pets: rosterOf(kitten()) })
   world(on)
   on('command.register', () => ({ value: { command: 'pet' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -2097,7 +2968,13 @@ test('while the model thinks the creature thinks along', async ($, on) => {
   })
 
   expect(await ui.find({ type: 'Text', text: /thinking along/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /,\s+\.\s*$/ })).toBeDefined()
+  // A bubble beside its head: the cat's first row is free, its head is one lower.
+  expect(await ui.find({ type: 'Text', text: /^ {12}\. {2}$/ })).toBeDefined()
   await ui.unmount()
+
+  // In the field the bubble stands at columns 12 to 14 of the figure's first row.
+  const cell = await $.ui.mount({ ...CELL, surface: 'terminal', props: { ...CELL.props, isWorking: true } })
+  expect((await fieldOf(cell)())[4]).toMatch(/^ {12}\. {7}$/)
+  await cell.unmount()
   await spinner.unmount()
 })

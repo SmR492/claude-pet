@@ -87,14 +87,14 @@ export function natureOf(pet: Pet): Nature {
 }
 
 /** The moments a pet has a line of its own for. */
-export type Moment = 'munch' | 'full' | 'play' | 'hungry' | 'flinch' | 'greet'
+export type Moment = 'munch' | 'full' | 'stroke' | 'hungry' | 'flinch' | 'greet'
 
 /** What each nature says; `{n}` is the pet's name. A young pet speaks as a steady one. */
 const VOICE: Record<Exclude<Nature, 'young'>, Record<Moment, string>> = {
   steady: {
     munch: '{n} munches.',
     full: '{n} is full and nods off.',
-    play: '{n} plays with you.',
+    stroke: '{n} leans into your hand.',
     hungry: '{n} is getting hungry.',
     flinch: '{n} flinches.',
     greet: '{n} looks around: it knows this place.',
@@ -102,7 +102,7 @@ const VOICE: Record<Exclude<Nature, 'young'>, Record<Moment, string>> = {
   plucky: {
     munch: '{n} wolfs it down, ready for more.',
     full: '{n} is full and flops down, content.',
-    play: '{n} tumbles into the game.',
+    stroke: '{n} pushes its head under your hand.',
     hungry: '{n} could eat, but it has seen worse.',
     flinch: '{n} shakes it off.',
     greet: '{n} squares up: it knows this place.',
@@ -110,7 +110,7 @@ const VOICE: Record<Exclude<Nature, 'young'>, Record<Moment, string>> = {
   playful: {
     munch: '{n} pounces on the words.',
     full: '{n} is full and curls up, still wriggling.',
-    play: '{n} was waiting for this!',
+    stroke: '{n} wriggles with delight.',
     hungry: '{n} tugs at you: it is getting hungry.',
     flinch: '{n} yelps.',
     greet: '{n} bounces: it knows this place!',
@@ -118,7 +118,7 @@ const VOICE: Record<Exclude<Nature, 'young'>, Record<Moment, string>> = {
   hearty: {
     munch: '{n} eats with relish.',
     full: '{n} is full again and nods off, as it likes to.',
-    play: '{n} plays, belly first.',
+    stroke: '{n} rolls over, belly first.',
     hungry: '{n} is getting hungry, and is not used to it.',
     flinch: '{n} winces.',
     greet: '{n} settles in: it knows this place.',
@@ -126,7 +126,7 @@ const VOICE: Record<Exclude<Nature, 'young'>, Record<Moment, string>> = {
   scrappy: {
     munch: '{n} snatches every crumb.',
     full: '{n} is full for once and nods off.',
-    play: '{n} plays rough.',
+    stroke: '{n} lets you, for now.',
     hungry: '{n} is getting hungry again.',
     flinch: '{n} bristles.',
     greet: '{n} sniffs for crumbs: it knows this place.',
@@ -134,7 +134,7 @@ const VOICE: Record<Exclude<Nature, 'young'>, Record<Moment, string>> = {
   wary: {
     munch: '{n} sniffs it first, then eats.',
     full: '{n} is full and nods off, one eye open.',
-    play: '{n} plays, carefully.',
+    stroke: '{n} holds still, carefully.',
     hungry: '{n} is getting hungry and says nothing.',
     flinch: '{n} ducks.',
     greet: '{n} peers about: it knows this place.',
@@ -142,7 +142,7 @@ const VOICE: Record<Exclude<Nature, 'young'>, Record<Moment, string>> = {
   dreamy: {
     munch: '{n} nibbles, half asleep.',
     full: '{n} is full and drifts off.',
-    play: '{n} plays along, yawning.',
+    stroke: '{n} sighs and half closes its eyes.',
     hungry: '{n} dreams of food: it is getting hungry.',
     flinch: '{n} startles.',
     greet: '{n} blinks awake: it knows this place.',

@@ -3,6 +3,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type {
   Form,
+  Held,
   Levels,
   Look,
   Mood,
@@ -13,9 +14,12 @@ import type {
   Project,
   Roster,
   Sight,
-  Spark,
   Stage,
 } from '../types'
+import { bar } from './bars'
+import { FIGURES } from './figures'
+import type { Animal } from './figures'
+import type { FieldProps } from './life'
 import { line, natureOf } from './nature'
 import {
   GENERAL,
@@ -40,18 +44,23 @@ import type { About, TurnLog } from './notes'
 import {
   BENT,
   BOND,
+  KIND,
   LOOKS,
   SKILLS,
   SKILL_NAME,
   activeOf,
+  adopt,
   advance,
+  attend,
   befriend,
-  burn,
   callingOf,
   chain,
   choose,
+  denOf,
+  digest,
   feed,
   grow,
+  hail,
   heal,
   isRoster,
   levelsOf,
@@ -59,31 +68,22 @@ import {
   moodOf,
   newPet,
   news,
-  play,
   rankOf,
   rosterOf,
   stageOf,
+  stroke,
   upgrade,
   weightsOf,
 } from './sim'
 import type { Outcome } from './sim'
-import {
-  FX_ROWS,
-  FX_STEPS,
-  ROWS,
-  SCENE_WIDTH,
-  bubble,
-  effect,
-  scenery,
-  sign,
-  sprite,
-} from './sprites'
-import type { Backdrop } from './sprites'
+import { SCENE_WIDTH, bandRows, eggRows, restRows } from './scene'
 import { dirOf, load, projectOf, reset, save, wipe } from './vault'
 
 // The pets live in the store, shared by every session and kept between them;
 // the state below is this session's copy for drawing.
-const ROSTER_KEY = 'roster'
+const ROSTER_KEY = 'pets'
+/** Where version 0.4 and 0.5 kept their pets, of the four kinds then: adopted once, then left alone. */
+const OLD_ROSTER_KEY = 'roster'
 /** Where versions before 0.4 kept their one pet: adopted once, then left alone. */
 const PET_KEY = 'pet'
 const PREFS_KEY = 'prefs'
@@ -93,21 +93,21 @@ const PANE = 'pets'
 
 const DEFAULT_PREFS: Prefs = { ort: 'seite', hasActions: false, isHidden: false }
 
-/** The two rows of needs that stand under the figure. */
+/** The two rows of needs that stand under the field. */
 const NEED_ROWS = 2
 
-/** How long one frame of the rising particles stays. */
-const FX_MS = 300
-
-/** A card's width with its frame, and the room between two cards. */
+/** A card's width with its frame, and the room between two cards; four cards to a row at most. */
 const CARD = 34
 const CARD_GAP = 2
+const CARDS_PER_ROW = 4
 
-const petAtom = atom({ plugin: 'pet', key: 'pet' } as const, null, {
-  shape: 'pet-2',
+const NOBODY: Held = { pet: null, meals: 0, stars: 0, strokes: 0 }
+
+const petAtom = atom({ plugin: 'pet', key: 'pet' } as const, NOBODY, {
+  shape: 'pet-3',
 })
 const rosterAtom = atom({ plugin: 'pet', key: 'roster' } as const, null, {
-  shape: 'roster-3',
+  shape: 'roster-4',
 })
 const prefsAtom = atom({ plugin: 'pet', key: 'prefs' } as const, DEFAULT_PREFS, {
   shape: 'prefs-1',
@@ -117,8 +117,10 @@ const said = atom({ plugin: 'pet', key: 'said' } as const, '')
 const mark = atom({ plugin: 'pet', key: 'mark' } as const, '')
 const isNapping = atom({ plugin: 'pet', key: 'isNapping' } as const, false)
 const energy = atom({ plugin: 'pet', key: 'energy' } as const, 100)
-const fx = atom({ plugin: 'pet', key: 'fx' } as const, null)
 const told = atom({ plugin: 'pet', key: 'told' } as const, '')
+
+/** The pet that is with the person, or null before the session has read it. */
+const petOf = async ($: EngineInterface): Promise<Pet | null> => (await read($, petAtom)).pet
 
 // What the person reads is English; the values kept in the store are not
 // renamed, so a creature an earlier version hatched lives on.
@@ -139,30 +141,43 @@ const MOOD: Record<Mood, string> = {
   krank: 'sick',
 }
 
-const LOOK: Record<Look, string> = {
-  igel: 'hedgehog',
-  mauz: 'cat',
-  piep: 'bird',
-  hund: 'dog',
+/** Each kind as the pictures name it: the cat is `katze` there. */
+const ANIMAL: Record<Look, Animal> = {
+  mauz: 'katze',
+  hund: 'hund',
+  maus: 'maus',
+  hase: 'hase',
+  adler: 'adler',
+  phoenix: 'phoenix',
+  drache: 'drache',
 }
 
+/** What `/pet choose` also takes: the names the dragon and the eagle had as hedgehog and bird. */
+const FORMERLY: Record<string, Look> = { hedgehog: 'drache', bird: 'adler' }
+
 const PLACE: Record<string, Place> = { side: 'seite', top: 'oben' }
+
+/**
+ * What `table` holds under a typed `word` itself: never what every object
+ * answers to, `__proto__` or `constructor`.
+ */
+const own = <T,>(table: Record<string, T>, word: string): T | undefined =>
+  Object.hasOwn(table, word) ? table[word] : undefined
 
 const PLACED: Record<Place, string> = {
   seite: 'The pet now sits beside the prompt.',
   oben: 'The pet now sits in the row above the prompt.',
 }
 
-/** The signs that come with particles rising above the figure. */
-const RISES: Record<string, Spark> = { '<3': 'hearts', '+1': 'stars' }
-
 const RULES =
-  'Every prompt you write feeds it (a longer one more, up to 300 characters), ' +
-  'and what the model thinks and writes makes it hungry again, a turn at most ' +
-  'a third of what a prompt can feed. A full belly means a nap of five ' +
-  'minutes, or until its food falls below 30. A click plays with it, failed ' +
-  'tool calls cost it health, and after 15 minutes without a prompt it falls ' +
-  'asleep. Its energy mirrors the context window, the fuller the more tired: ' +
+  'It eats what Claude reads and is made hungry by what Claude writes: three ' +
+  'tokens read make up for one written, and a turn feeds at most 20 and costs ' +
+  'at most a third of that. /pet feed gives it a portion by hand. A full belly ' +
+  'means a sleep of three minutes, or until its food falls below 30; asleep it ' +
+  'cannot be fed, and a stroke wakes it. A click or a rub strokes it, failed ' +
+  'tool calls cost it health, and after 15 minutes with no prompt, stroke or ' +
+  'feeding and no work under way it falls asleep, unless its food is below ' +
+  '30. Its energy mirrors the context window, the fuller the more tired: ' +
   'sleep alone does not rest it, a compaction does, by as much as the context ' +
   'shrinks.\n' +
   'It grows by what it knows, never by time. It watches which files and ' +
@@ -171,7 +186,7 @@ const RULES =
   'Each note is rated in stars, by how often it was confirmed and how fresh ' +
   'it is. The stars are its skills in that project (the files it knows its ' +
   'Scout, commands that work its Craft, what worked after a failure its Grit, ' +
-  'days of work its Focus); your prompts and play are its Bond. All its stars ' +
+  'days of work its Focus); your prompts and strokes are its Bond. All its stars ' +
   'together are its lore: it hatches at 1, is a child from 30 and grown up ' +
   'from 300. A happy pet learns fastest, and each kind has one skill it ' +
   'learns half again as fast.\n' +
@@ -181,23 +196,12 @@ const RULES =
   'edits there was left out.'
 
 const HELP =
-  'Commands: /pet (the cards) | status | notes [on|off] | gate <on|off> | forget | ' +
-  'choose <hedgehog|cat|bird|dog> | play | name <name> | place <side|top> | ' +
+  'Commands: /pet (the cards) | status | feed | notes [on|off] | gate <on|off> | forget | ' +
+  `choose <${LOOKS.map(look => KIND[look]).join('|')}> | pet | name <name> | place <side|top> | ` +
   'actions <on|off> | hide | show'
 
-const CELLS = 5
-
-/**
- * A bar of two layers in CELLS cells: `=` fills it up to half of the value's
- * range, `#` then covers that from the left, and `-` is what stays empty.
- */
-const meter = (value: number): string => {
-  const units = Math.round((value / 100) * CELLS * 2)
-  const second = Math.max(0, units - CELLS)
-  const first = Math.min(units, CELLS) - second
-
-  return `${'#'.repeat(second)}${'='.repeat(first)}${'-'.repeat(CELLS - second - first)}`
-}
+/** The kind's name with its article: a cat, an eagle. */
+const aKind = (look: Look): string => `${/^[aeiou]/.test(KIND[look]) ? 'an' : 'a'} ${KIND[look]}`
 
 function isPrefs(value: unknown): value is Prefs {
   if (typeof value !== 'object' || value === null) {
@@ -227,37 +231,34 @@ let fault = ''
 
 let hush: Timer | undefined
 let fade: Timer | undefined
-let spark: Timer | undefined
 let wake: Timer | undefined
 
-/** Lets particles rise above the figure, a frame every FX_MS until they are gone. */
-async function sparkle($: EngineInterface, kind: Spark): Promise<void> {
-  spark?.cancel()
-  await update($, fx, () => ({ kind, step: 0 }))
-  spark = $.clock.every(FX_MS, () => {
-    void update($, fx, now =>
-      now === null || now.step + 1 >= FX_STEPS ? null : { ...now, step: now.step + 1 },
-    )
-      .then(() => read($, fx))
-      .then(now => {
-        if (now === null) {
-          spark?.cancel()
-          spark = undefined
-        }
-      })
-      .catch(() => undefined)
-  })
+/**
+ * What the field counts after a change that came with `mark`: a meal for
+ * `nom`, stars for `+1`, and `strokes` given by command or button. The one
+ * place a sign becomes a count; the field plays what a count rose by.
+ */
+function counted(held: Held, mark: string, strokes: number): Held {
+  return {
+    ...held,
+    meals: held.meals + (mark === 'nom' ? 1 : 0),
+    stars: held.stars + (mark === '+1' ? 1 : 0),
+    strokes: held.strokes + strokes,
+  }
 }
 
 /**
- * Shows what just happened: the line in the band for a few seconds, the sign
- * beside the figure for a moment, and with some signs particles above it.
- * Answers the line.
+ * Shows what just happened: the line in the band for a few seconds and the
+ * sign beside the figure for a moment. Answers the line; null shows nothing.
  */
 async function show(
   $: EngineInterface,
-  out: { text: string; mark: string },
+  out: { text: string; mark: string } | null,
 ): Promise<string> {
+  if (out === null) {
+    return ''
+  }
+
   if (out.text) {
     hush?.cancel()
     await update($, said, () => out.text)
@@ -272,11 +273,6 @@ async function show(
     fade = $.clock.after(3000, () => {
       void update($, mark, () => '').catch(() => undefined)
     })
-    const rising = RISES[out.mark]
-
-    if (rising) {
-      await sparkle($, rising)
-    }
 
     if ((out.mark === '+1' || out.mark === '!') && out.text) {
       // Beside the prompt there is no room for words: growing, a new level
@@ -288,24 +284,46 @@ async function show(
   return out.text
 }
 
+/** What a word about the pets answers while another version's pets are stored. */
+const LEFT_ALONE =
+  'These pets were saved by another version of pet, and this one leaves them as they are.'
+
+/**
+ * Whether what the store holds under `pets` was saved by another version, in
+ * a shape this one does not read: those pets are left as they are. A key
+ * never set stands at version 0.
+ */
+const isForeign = (held: { value: unknown; version: number }): boolean =>
+  held.version !== 0 && !isRoster(held.value)
+
 /**
  * Brings the pet that is with the person up to now, applies `change` to it
  * and writes the roster back, again when another session wrote in between.
- * With `pick`, the pet of that kind is first made the one with the person.
- * Answers the change's line and sign, or what happened by itself meanwhile.
+ * With `pick`, the pet of that kind is first made the one with the person;
+ * `strokes` are given by command or button, counted for the field with the
+ * change. Answers the change's line and sign, or what happened by itself
+ * meanwhile; null where another version's pets are stored, and then nothing
+ * is written and nothing changes here.
  */
 async function mutate(
   $: EngineInterface,
   change: (pet: Pet, now: number) => Outcome,
-  pick?: Look,
-): Promise<{ text: string; mark: string }> {
+  { pick, strokes = 0 }: { pick?: Look; strokes?: number } = {},
+): Promise<{ text: string; mark: string } | null> {
   for (let attempt = 0; attempt < 4; attempt++) {
     const now = await $.clock.now()
     const held = await $.store.get(ROSTER_KEY, { isVersioned: true })
-    // What an earlier version kept as its one pet becomes the roster's first.
+
+    if (isForeign(held)) {
+      return null
+    }
+
+    // Only where no pets are stored yet, what an earlier version kept, its
+    // pets of four kinds or its one pet, moves in; its key is left as it was.
     const stored: Roster = isRoster(held.value)
       ? held.value
-      : rosterOf(upgrade(await $.store.get(PET_KEY), now) ?? newPet(now))
+      : (adopt(await $.store.get(OLD_ROSTER_KEY)) ??
+        rosterOf(upgrade(await $.store.get(PET_KEY), now) ?? newPet(now)))
     const before = activeOf(stored, now)
     const grown = advance(before, now)
     let roster: Roster =
@@ -337,7 +355,9 @@ async function mutate(
       }
     }
 
-    await update($, petAtom, () => out.pet)
+    // The pet and what the field counts of this change, in one write: the
+    // field never sees a mood without the meal that came with it.
+    await update($, petAtom, now => counted({ ...now, pet: out.pet }, out.mark, strokes))
     await update($, rosterAtom, () => roster)
     // A nap ends on the second: the session looks again right then, and does
     // not wait for the next half minute or the next prompt.
@@ -356,6 +376,15 @@ async function mutate(
   }
 
   return { text: '', mark: '' }
+}
+
+/** Whether the session is at work, a turn or an agent running; false where that is not known. */
+async function atWork($: EngineInterface): Promise<boolean> {
+  try {
+    return (await $.session.info()).state?.status === 'busy'
+  } catch {
+    return false
+  }
 }
 
 const keep = (pet: Pet): Outcome => ({ pet, text: '', mark: '' })
@@ -406,18 +435,23 @@ async function act(
   return show($, await mutate($, change))
 }
 
-/** A game, if the context window has left the creature awake enough. */
-async function frolic($: EngineInterface): Promise<string> {
+/**
+ * A stroke, enjoyed if the context window has left the creature awake
+ * enough. One the field gave already plays there; one by command or button
+ * (`isCounted`) is counted for the field to play.
+ */
+async function pat($: EngineInterface, isCounted: boolean): Promise<string> {
   const left = await read($, energy)
+  const stroked = (held: Pet): Outcome => {
+    const out = stroke(held, left)
 
-  return act($, pet => {
-    const out = play(pet, left)
-
-    // Only a game that lifted its mood is one that brought them closer.
-    return out.pet.laune > pet.laune
-      ? chain(out, played => befriend(played, BOND.play, left))
+    // Only a stroke that lifted its mood is one that brought them closer.
+    return out.pet.laune > held.laune
+      ? chain(out, lifted => befriend(lifted, BOND.play, left))
       : out
-  })
+  }
+
+  return show($, await mutate($, stroked, { strokes: isCounted ? 1 : 0 }))
 }
 
 // What it learns. The session's folder, the project the work is in, and the
@@ -455,11 +489,12 @@ let hasGated = false
 /** Whether a person is at the prompt: in a run nobody watches it only learns. */
 let isAttended = true
 
-const baseOf = (look: Look): string => `${home}/Documents/Pet/${LOOK[look]}`
+/** The pet's folder under Documents/Pet, where its vaults are. */
+const baseOf = (pet: Pet): string => `${home}/Documents/Pet/${denOf(pet)}`
 
 const aboutOf = (pet: Pet, levels: Levels): About => ({
   name: pet.name,
-  kind: LOOK[pet.look],
+  kind: KIND[pet.look],
   stage: STAGE[stageOf(pet)],
   nature: natureOf(pet),
   levels,
@@ -485,7 +520,7 @@ async function book(
 
 /** The two vaults that count where the work is: the project's, and the general one. */
 async function shelf($: EngineInterface, pet: Pet, now: number) {
-  const base = baseOf(pet.look)
+  const base = baseOf(pet)
   const general = await book($, `${base}/${GENERAL}`, null, now)
   const dir = here ? await dirOf($, base, here) : ''
   const notes = dir ? await book($, dir, here, now) : null
@@ -499,7 +534,7 @@ async function shelf($: EngineInterface, pet: Pet, now: number) {
  * another project, and when another pet comes.
  */
 async function reform($: EngineInterface): Promise<void> {
-  const pet = await read($, petAtom)
+  const pet = await petOf($)
   const prefs = await read($, prefsAtom)
 
   if (pet === null || !home || prefs.tells === false) {
@@ -620,7 +655,7 @@ async function writeNotes($: EngineInterface): Promise<void> {
   await sorting
   const batch = unsaved
   unsaved = []
-  const pet = await read($, petAtom)
+  const pet = await petOf($)
   const prefs = await read($, prefsAtom)
 
   if (batch.length === 0 || pet === null || !home || prefs.tells === false) {
@@ -630,7 +665,7 @@ async function writeNotes($: EngineInterface): Promise<void> {
   const now = await $.clock.now()
   writtenAt = now
   const weights = weightsOf(pet, await read($, energy))
-  const base = baseOf(pet.look)
+  const base = baseOf(pet)
   const generalDir = `${base}/${GENERAL}`
   // Read anew: another session may have written since.
   const open = new Map<string, { before: Notes; notes: Notes }>()
@@ -712,7 +747,7 @@ function flush($: EngineInterface): Promise<void> {
  * conversation was compacted. '' when there is nothing to tell.
  */
 async function tell($: EngineInterface): Promise<string> {
-  const pet = await read($, petAtom)
+  const pet = await petOf($)
   const prefs = await read($, prefsAtom)
 
   if (!isAttended || pet === null || !home || prefs.tells === false || stageOf(pet) === 'ei') {
@@ -745,7 +780,7 @@ async function tell($: EngineInterface): Promise<string> {
  * person wrote.
  */
 async function gate($: EngineInterface, log: TurnLog): Promise<void> {
-  const pet = await read($, petAtom)
+  const pet = await petOf($)
   const prefs = await read($, prefsAtom)
 
   if (
@@ -778,7 +813,7 @@ const some = (count: number, one: string, many = `${one}s`): string =>
 
 /** What it has noted, where that lies, and what it does with it. */
 async function notesText($: EngineInterface): Promise<string> {
-  const pet = await read($, petAtom)
+  const pet = await petOf($)
   const prefs = await read($, prefsAtom)
 
   if (pet === null) {
@@ -822,17 +857,25 @@ async function notesText($: EngineInterface): Promise<string> {
 
 /** Makes the pet of kind `look` the one with the person; the others rest. */
 async function swap($: EngineInterface, look: Look): Promise<string> {
-  await mutate($, keep)
+  if ((await mutate($, keep)) === null) {
+    return ''
+  }
+
   const roster = await read($, rosterAtom)
   const known = roster?.pets[look]
   const isSame = roster?.active === look && known !== undefined
-  const out = await mutate($, keep, look)
-  const pet = await read($, petAtom)
+  const out = await mutate($, keep, { pick: look })
+
+  if (out === null) {
+    return ''
+  }
+
+  const pet = await petOf($)
   const text = isSame
     ? `${pet?.name ?? 'It'} is already with you.`
     : known
       ? `${pet?.name ?? 'It'} is with you again.`
-      : `An egg lies in the nest: a ${LOOK[look]}.`
+      : `An egg lies in the nest: ${aKind(look)}.`
 
   // Each pet has its own notes: what this one knows here is read anew.
   await update($, told, () => '')
@@ -918,10 +961,31 @@ function statusText(pet: Pet, left: number): string {
   )
 }
 
+/** The words of `/pet` that change or show the pets; `notes` without on or off is one too. */
+const PET_WORDS = new Set([
+  '',
+  'cards',
+  'status',
+  'play',
+  'stroke',
+  'pet',
+  'feed',
+  'forget',
+  'choose',
+  'look',
+  'name',
+])
+
 async function runCommand($: EngineInterface, args: string): Promise<string> {
   const [first = '', ...rest] = args.trim().split(/\s+/)
   const word = first.toLowerCase()
   const value = (rest[0] ?? '').toLowerCase()
+  const isAboutPets =
+    PET_WORDS.has(word) || (word === 'notes' && value !== 'on' && value !== 'off')
+
+  if (isAboutPets && isForeign(await $.store.get(ROSTER_KEY, { isVersioned: true }))) {
+    return LEFT_ALONE
+  }
 
   if (word === '' || word === 'cards') {
     await mutate($, keep)
@@ -936,14 +1000,14 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
       .catch(() => ({ isPlaced: false as const }))
 
     if (opened.isPlaced) {
-      return 'The cards are open: 1 to 4 chooses the pet to raise, Esc closes.'
+      return 'The cards are open: 1 to 7 chooses the pet to raise, Esc closes.'
     }
   }
 
   if (word === '' || word === 'cards' || word === 'status') {
     await sense($).catch(() => undefined)
     await mutate($, keep)
-    const pet = await read($, petAtom)
+    const pet = await petOf($)
     const trouble = fault
       ? `\nA click does not reach it until the mod reloads (${fault}).`
       : ''
@@ -954,11 +1018,11 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
   }
 
   if (word === 'play' || word === 'stroke' || word === 'pet') {
-    return frolic($)
+    return pat($, true)
   }
 
   if (word === 'feed') {
-    return 'It is fed by every prompt you write.'
+    return act($, feed)
   }
 
   if (word === 'notes') {
@@ -992,7 +1056,7 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
   }
 
   if (word === 'forget') {
-    const pet = await read($, petAtom)
+    const pet = await petOf($)
     const where = here
 
     if (pet === null || !home || where === null) {
@@ -1017,10 +1081,10 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
   }
 
   if (word === 'choose' || word === 'look') {
-    const look = LOOKS.find(one => LOOK[one] === value)
+    const look = LOOKS.find(one => KIND[one] === value) ?? own(FORMERLY, value)
 
     if (!look) {
-      return `Choose one of: ${LOOKS.map(one => LOOK[one]).join(', ')}.`
+      return `Choose one of: ${LOOKS.map(one => KIND[one]).join(', ')}.`
     }
 
     return swap($, look)
@@ -1035,7 +1099,7 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
   }
 
   if (word === 'place') {
-    const ort = PLACE[value]
+    const ort = own(PLACE, value)
 
     if (!ort) {
       return 'Choose one of: side (beside the prompt), top (the row above the prompt).'
@@ -1048,13 +1112,13 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
 
   if (word === 'actions') {
     if (value !== 'on' && value !== 'off') {
-      return 'The button to play with it: /pet actions on or off.'
+      return 'The button to pet it: /pet actions on or off.'
     }
 
     await prefer($, prefs => ({ ...prefs, hasActions: value === 'on' }))
 
     return value === 'on'
-      ? 'The button to play with it now stands above the prompt.'
+      ? 'The button to pet it now stands above the prompt.'
       : 'The button is hidden.'
   }
 
@@ -1077,52 +1141,92 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
 
 type Scene = {
   pet: Pet
+  /** What the field counts beside it. */
+  held: Held
   stage: Stage
   mood: Mood
   isThinking: boolean
   /** What the context window leaves it, 0 to 100. */
   left: number
-  /** The figure on its ground, the sign of the moment beside its first row. */
+  /** The sign beside the field's figure: never `<3`, whose hearts the field draws itself. */
+  sign: string
+  /** The sitting figure on its ground with the sign of the moment beside it, for the band. */
   rows: string[]
 }
 
-/** What stands behind the figure for a mood: the sky follows what it does. */
-function backdropOf(mood: Mood): Backdrop {
+/** The thought rising beside the figure while the model thinks. */
+const bubble = (tick: number): string => ['.', '.o', '.oO', '.oO'][tick % 4] ?? ''
+
+/**
+ * What stands beside the figure by itself: sleep, illness, hunger. Up to
+ * three characters, '' for nothing; it changes every other second.
+ */
+function signOf(mood: Mood, tick: number): string {
+  const isSecond = tick % 4 >= 2
+
   if (mood === 'schlaf') {
-    return 'night'
+    return isSecond ? 'zZ' : 'z'
   }
 
-  if (mood === 'krank' || mood === 'traurig') {
-    return 'rain'
+  if (mood === 'krank') {
+    return '+'
   }
 
-  return mood === 'muede' ? 'dusk' : 'day'
+  if (mood === 'hungrig') {
+    return isSecond ? '!' : ''
+  }
+
+  return ''
 }
+
+/** A pet sitting on its ground, a picture a second: the band, the cards, and the field where its module failed. */
+const seatedRows = (look: Look, isEgg: boolean, mood: Mood, tick: number, sign: string): string[] =>
+  isEgg
+    ? bandRows(eggRows(tick % 4 === 3), '')
+    : bandRows(restRows(FIGURES[ANIMAL[look]], mood, tick * 4), sign)
 
 /** The creature as it is drawn right now, or null while there is none. */
 async function scene($: EngineInterface, isWorking: boolean): Promise<Scene | null> {
-  const pet = await read($, petAtom)
+  const held = await read($, petAtom)
   const tick = await read($, frame)
   const moment = await read($, mark)
   const isCompacting = await read($, isNapping)
   const left = await read($, energy)
+  const { pet } = held
 
   if (pet === null) {
     return null
   }
 
   const stage = stageOf(pet)
-  const mood: Mood = isCompacting && stage !== 'ei' ? 'schlaf' : moodOf(pet, left)
+  const isEgg = stage === 'ei'
+  const mood: Mood = isCompacting && !isEgg ? 'schlaf' : moodOf(pet, left)
   const isThinking = isWorking && mode === 'thinking' && mood !== 'schlaf'
-  const idle = isThinking ? bubble(tick) : sign(mood, tick)
-  const rows = scenery(
-    sprite(pet.look, stage, mood, tick),
-    stage === 'ei' ? '' : moment || idle,
-    backdropOf(mood),
-    tick,
-  )
+  const idle = isThinking ? bubble(tick) : signOf(mood, tick)
+  const sign = isEgg ? '' : moment && moment !== '<3' ? moment : idle
+  const rows = seatedRows(pet.look, isEgg, mood, tick, isEgg ? '' : moment || idle)
 
-  return { pet, stage, mood, isThinking, left, rows }
+  return { pet, held, stage, mood, isThinking, left, sign, rows }
+}
+
+/** The size of the field beside the prompt, or null where there is no room for one. */
+function fieldSize(props: { maxColumns: number; floatColumns: number; floatRows: number }): { cols: 15 | 20; rows: 5 | 7 | 9 } | null {
+  const fits = (width: number) => props.maxColumns >= width && props.floatColumns >= width
+  const cols = fits(20) ? 20 : fits(15) ? 15 : null
+
+  if (cols === null) {
+    return null
+  }
+
+  return { cols, rows: props.floatRows >= 9 ? 9 : props.floatRows >= 7 ? 7 : 5 }
+}
+
+/** How many cards stand in each row: as many as fit, four at most, spread so that none stands alone where that can be helped. */
+function cardRows(fit: number): number[] {
+  const lines = Math.ceil(LOOKS.length / Math.max(1, Math.min(CARDS_PER_ROW, fit)))
+  const base = Math.floor(LOOKS.length / lines)
+
+  return Array.from({ length: lines }, (_, line) => base + (line < LOOKS.length % lines ? 1 : 0))
 }
 
 export const register: Register = on => {
@@ -1130,8 +1234,8 @@ export const register: Register = on => {
     await update($, said, () => '')
     await update($, mark, () => '')
     await update($, isNapping, () => false)
-    await update($, fx, () => null)
-    const kept = await $.store.get(PREFS_KEY)
+    // A store that fails here costs the first picture, never the clocks or the command.
+    const kept = await $.store.get(PREFS_KEY).catch(() => undefined)
 
     if (isPrefs(kept)) {
       await update($, prefsAtom, () => kept)
@@ -1159,7 +1263,9 @@ export const register: Register = on => {
     here = anchor
 
     await sense($).catch(() => undefined)
-    await show($, await mutate($, keep))
+    await mutate($, keep)
+      .then(out => show($, out))
+      .catch(() => undefined)
     await reform($).catch(() => undefined)
 
     // The animation: one frame a second while the creature is on show.
@@ -1172,7 +1278,11 @@ export const register: Register = on => {
     })
     // Life goes on: every half minute the stored creature is brought up to now.
     $.clock.every(30_000, () => {
-      void act($, keep).catch(() => undefined)
+      void atWork($)
+        .then(isWorking =>
+          act($, isWorking ? (pet, now) => ({ pet: attend(pet, now), text: '', mark: '' }) : keep),
+        )
+        .catch(() => undefined)
       void sense($).catch(() => undefined)
     })
 
@@ -1183,8 +1293,8 @@ export const register: Register = on => {
       await $.command
         .register({
           name: 'pet',
-          description: 'The pets: choose one to raise, how it is, what it knows, play, name, place',
-          argumentHint: '[status|notes|gate|forget|choose|play|name|place|actions|hide|show]',
+          description: 'The pets: choose one to raise, how it is, feed, what it knows, pet, name, place',
+          argumentHint: '[status|feed|notes|gate|forget|choose|pet|name|place|actions|hide|show]',
         })
         .then(
           () => undefined,
@@ -1208,9 +1318,9 @@ export const register: Register = on => {
     return { text, isTextDisplayOnly: true as const }
   })
 
-  // A prompt the person wrote feeds the creature and wakes it, and is company
-  // it learns from. Commands and what the engine or another session sends are
-  // no meal.
+  // A prompt the person wrote is company it learns from, and ends the sleep of
+  // idleness. It is no food. Commands and what the engine or another session
+  // sends are no company.
   on('prompt.submit', async ($, e, next) => {
     const isTyped = e.origin.kind === 'composer' || e.origin.kind === 'bridge'
 
@@ -1223,10 +1333,9 @@ export const register: Register = on => {
     let brief = ''
 
     try {
-      const chars = e.text.trim().length
       const left = await read($, energy)
       await act($, (pet, now) =>
-        chain(feed(pet, now, chars), fed => befriend(fed, BOND.prompt, left)),
+        chain(hail(pet, now), hailed => befriend(hailed, BOND.prompt, left)),
       )
       // What it knows of this project goes along, unseen by the person.
       brief = await tell($)
@@ -1237,18 +1346,21 @@ export const register: Register = on => {
     return next(brief ? { ...e, context: [...(e.context ?? []), brief] } : e)
   })
 
-  // The other side of the conversation: what the model thought and wrote in
-  // a turn makes the creature hungry, and sharpens it. A subagent's turns are
-  // not counted.
+  // What the model read in a turn feeds the creature, what it wrote makes it
+  // hungry, and sharpens it. A subagent's turns are not counted.
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined) {
       return next(e)
     }
 
-    const tokens = e.usage?.output_tokens ?? 0
+    const { usage } = e
 
-    if (tokens > 0) {
-      await act($, pet => burn(pet, tokens)).catch(() => undefined)
+    if (usage) {
+      // What the cache only served again is not new to the context.
+      const read = usage.input_tokens + usage.cache_creation_input_tokens
+      await act($, (pet, now) => digest(pet, now, read, usage.output_tokens)).catch(
+        () => undefined,
+      )
     }
 
     await sense($).catch(() => undefined)
@@ -1317,17 +1429,20 @@ export const register: Register = on => {
     }
   })
 
-  // A click on the figure plays with it.
+  // A press or a rub on the field strokes it; the field plays it already.
+  // An older version's field posted `play` for its click.
   on('ui.message', async ($, e, next) => {
-    if (e.element === 'figur') {
-      await frolic($)
+    const data = e.data as Record<string, unknown> | null
+
+    if (e.element === 'figur' && typeof data === 'object' && data !== null && (data.stroke === true || data.play === true)) {
+      await pat($, false)
     }
 
     return next(e)
   })
 
-  // The click module failed on a surface: the engine draws the cell again,
-  // and from then on the figure is plain text there, shown but not clickable.
+  // The field's module failed on a surface: the engine draws the cell again,
+  // and from then on the pet sits there as plain text, shown but not touched.
   on('ui.fault', ($, e, next) => {
     if (e.element === 'figur') {
       faulted.add(e.surface)
@@ -1343,42 +1458,46 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Beside the prompt, at its foot: the four needs in the cell and the figure
-  // standing on them. Next to a short prompt its upper rows reach above the
-  // prompt's edge, which is why it floats; so do the particles above it.
+  // Beside the prompt, at its foot: the four needs in the cell and the field
+  // standing on them, where the pet lives, goes round, eats and is stroked.
+  // Next to a short prompt its upper rows reach above the prompt's edge,
+  // which is why it floats.
   on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
     const view = await scene($, e.props.isWorking)
     const prefs = await read($, prefsAtom)
-    const rising = await read($, fx)
-    const fits =
-      view !== null &&
-      !prefs.isHidden &&
-      prefs.ort === 'seite' &&
-      e.props.maxColumns >= SCENE_WIDTH
+    const size = fieldSize(e.props)
+    const fits = view !== null && !prefs.isHidden && prefs.ort === 'seite' && size !== null
     beside.set(e.surface, fits)
 
-    // Only these two surfaces draw the figure where a click reaches it.
+    // Only these two surfaces draw the field where a pointer reaches it.
     const isClickable = e.surface === 'terminal' || e.surface === 'desktop'
 
-    if (view === null || !fits || !isClickable) {
+    if (view === null || size === null || !fits || !isClickable) {
       return next(e)
     }
 
     const { Box, Client, Text } = $.ui.resolve(e)
-    const { pet } = view
-    const above =
-      rising !== null && e.props.floatRows >= ROWS + FX_ROWS
-        ? effect(rising.kind, rising.step)
-        : []
+    const { pet, held } = view
+    const field: FieldProps = {
+      animal: ANIMAL[pet.look],
+      isEgg: view.stage === 'ei',
+      mood: view.mood,
+      cols: size.cols,
+      rows: size.rows,
+      sign: view.sign,
+      meals: held.meals,
+      stars: held.stars,
+      strokes: held.strokes,
+    }
     const need = (label: string, value: number) =>
       value < 25 ? (
-        <Text color="error">{`${label} ${meter(value)}`}</Text>
+        <Text color="error">{`${label} ${bar(value)}`}</Text>
       ) : (
-        <Text dimColor>{`${label} ${meter(value)}`}</Text>
+        <Text dimColor>{`${label} ${bar(value)}`}</Text>
       )
 
     return (
-      <Box mono flexDirection="column" width={SCENE_WIDTH}>
+      <Box mono flexDirection="column" width={size.cols}>
         <Box position="absolute" bottom={NEED_ROWS} left={0}>
           {faulted.has(e.surface) ? (
             <Box flexDirection="column">
@@ -1387,13 +1506,7 @@ export const register: Register = on => {
               ))}
             </Box>
           ) : (
-            <Client
-              key="figur"
-              module="./figur.tsx"
-              props={{ rows: view.rows, above }}
-              width={SCENE_WIDTH}
-              height={ROWS + above.length}
-            />
+            <Client key="figur" module="./figur.tsx" props={field} width={size.cols} height={size.rows} />
           )}
         </Box>
         {view.stage === 'ei' ? (
@@ -1437,8 +1550,8 @@ export const register: Register = on => {
     const buttons =
       prefs.hasActions && stage !== 'ei' ? (
         <Box flexDirection="row" gap={2}>
-          <Button key="play" hotkey="p" plain onPress={() => frolic($)}>
-            Play
+          <Button key="pet" hotkey="p" plain onPress={() => pat($, true)}>
+            Pet
           </Button>
         </Box>
       ) : null
@@ -1456,9 +1569,9 @@ export const register: Register = on => {
       stage === 'ei' ? STAGE.ei : `${STAGE[stage]} · ${loreText(pet)} · ${doing}`
     const need = (label: string, value: number) =>
       value < 25 ? (
-        <Text color="error">{`${label}${meter(value)}`}</Text>
+        <Text color="error">{`${label}${bar(value)}`}</Text>
       ) : (
-        <Text>{`${label}${meter(value)}`}</Text>
+        <Text>{`${label}${bar(value)}`}</Text>
       )
 
     return (
@@ -1514,16 +1627,11 @@ export const register: Register = on => {
       const pet = roster.pets[look]
       const isActive = roster.active === look
       const stage: Stage = pet ? stageOf(pet) : 'ei'
-      // Only the one with the person lives: the others sleep, quite still,
-      // and an egg nobody has asked for yet waits in daylight.
+      // Only the one with the person lives: the others sleep, quite still. A
+      // kind nobody has asked for yet shows the grown pet it would be.
       const mood: Mood = !pet ? 'normal' : isActive ? moodOf(pet, left) : 'schlaf'
       const beat = isActive ? tick : 0
-      const figure = scenery(
-        sprite(look, stage, mood, beat),
-        '',
-        pet ? backdropOf(mood) : 'day',
-        beat,
-      )
+      const figure = seatedRows(look, pet !== undefined && stage === 'ei', mood, beat, '')
       const state = isActive ? 'with you' : pet ? 'resting' : 'not laid yet'
       const info =
         pet && stage !== 'ei'
@@ -1545,7 +1653,7 @@ export const register: Register = on => {
 
         const level = pet ? levelsOf(pet)[name] : 0
 
-        return `${SKILL_NAME[name].padEnd(5)} ${meter(level * 10)} ${String(level).padEnd(2)}`
+        return `${SKILL_NAME[name].padEnd(5)} ${bar(level * 10)} ${String(level).padEnd(2)}`
       }
 
       return (
@@ -1558,7 +1666,7 @@ export const register: Register = on => {
           width={CARD}
         >
           <Text wrap="truncate-end">
-            <Text weight="bold">{LOOK[look]}</Text>
+            <Text weight="bold">{KIND[look]}</Text>
             {` · ${state}`}
           </Text>
           {figure.map((row, i) => (
@@ -1593,13 +1701,13 @@ export const register: Register = on => {
       )
     }
 
-    const room = Math.floor((e.props.bodyColumns + CARD_GAP) / (CARD + CARD_GAP))
-    // Three to a row would leave one card alone below: two and two then.
-    const perRow = room >= LOOKS.length ? LOOKS.length : room >= 2 ? 2 : 1
+    const fit = Math.floor((e.props.bodyColumns + CARD_GAP) / (CARD + CARD_GAP))
     const rows: Look[][] = []
+    let from = 0
 
-    for (let at = 0; at < LOOKS.length; at += perRow) {
-      rows.push(LOOKS.slice(at, at + perRow))
+    for (const count of cardRows(fit)) {
+      rows.push(LOOKS.slice(from, from + count))
+      from += count
     }
 
     return (
@@ -1608,9 +1716,9 @@ export const register: Register = on => {
           Choose the pet to raise. The others rest, and time stands still for them. Each keeps
           its own notes, and is as good in a project as it knows it.
         </Text>
-        {rows.map((row, y) => (
+        {rows.map(row => (
           <Box flexDirection="row" gap={CARD_GAP}>
-            {row.map((look, x) => card(look, y * perRow + x))}
+            {row.map(look => card(look, LOOKS.indexOf(look)))}
           </Box>
         ))}
         <Box flexDirection="row" gap={3}>
