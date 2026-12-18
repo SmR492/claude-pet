@@ -5,6 +5,12 @@ const DOT = [
   [0x40, 0x80],
 ]
 
+/** The empty Braille pattern: a cell that is painted and shows nothing. */
+export const BLANK = '⠀'
+
+/** A row with every space painted, so that what lies under it does not show through. */
+export const solid = (row: string): string => row.replaceAll(' ', BLANK)
+
 /** Eight pixels to a cell, two across and four down: rows of '#' and '.' to rows of Braille. */
 export function braille(grid: readonly string[]): string[] {
   const rows: string[] = []

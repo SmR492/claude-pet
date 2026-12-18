@@ -1906,9 +1906,9 @@ test('the nap ends on time, without waiting for a prompt', async ($, on) => {
   await ui.unmount()
 })
 
-/** The rows the field beside the prompt drew, top first. */
+/** The rows the field beside the prompt drew, top first, as the eye sees them: a painted blank reads as a space. */
 const fieldOf = (ui: { findAll: (query: { type: string; in: string }) => Promise<{ text: string }[]> }) => async () =>
-  (await ui.findAll({ type: 'Text', in: 'figur' })).map(row => row.text)
+  (await ui.findAll({ type: 'Text', in: 'figur' })).map(row => row.text.replaceAll('⠀', ' '))
 
 /** The store and the world of a session whose one pet is `pet`; prompts and turns pass. */
 function nest(on: On, pet: Pet) {
@@ -1960,7 +1960,8 @@ test('beside the prompt: the field, the thin bars, and a click that strokes', { 
   void clock
 })
 
-// Draws the field in seven sizes.
+// Draws the field in twelve sizes. On the terminal it stands on the row under the prompt, two rows under the
+// line the reach counts from at the least, so its height may pass the reach by two.
 test('the field takes the room it gets, and stays away where there is none', { timeoutMs: 60000 }, async ($, on) => {
   mock.clock(on, { now: T0 })
   mock.store(on, { pets: { v: 4, active: 'mauz', pets: { mauz: kitten({ laune: 50 }) } } })
@@ -1969,8 +1970,8 @@ test('the field takes the room it gets, and stays away where there is none', { t
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
-  const size = async (props: object) => {
-    const ui = await $.ui.mount({ ...CELL, surface: 'terminal', props: { ...CELL.props, ...props } })
+  const size = async (props: object, surface: 'terminal' | 'desktop' = 'terminal') => {
+    const ui = await $.ui.mount({ ...CELL, surface, props: { ...CELL.props, ...props } })
     // Where there is no room, there is no field to look into.
     const isThere = (await ui.find({ key: 'figur' })) !== undefined
     const rows = isThere ? (await ui.findAll({ type: 'Text', in: 'figur' })).map(row => [...row.text].length) : []
@@ -1978,12 +1979,19 @@ test('the field takes the room it gets, and stays away where there is none', { t
     return [rows[0] ?? 0, rows.length]
   }
   expect(await size({ maxColumns: 40, floatColumns: 120, floatRows: 10 })).toEqual([20, 9])
-  expect(await size({ maxColumns: 40, floatColumns: 90, floatRows: 8 })).toEqual([20, 7])
-  expect(await size({ maxColumns: 52, floatColumns: 40, floatRows: 8 })).toEqual([20, 7])
-  expect(await size({ maxColumns: 40, floatColumns: 18, floatRows: 8 })).toEqual([15, 7])
+  // A fullscreen terminal as measured: a reach of 8 rows above the prompt.
+  expect(await size({ maxColumns: 52, floatColumns: 40, floatRows: 8 })).toEqual([20, 9])
+  expect(await size({ maxColumns: 40, floatColumns: 90, floatRows: 7 })).toEqual([20, 9])
+  expect(await size({ maxColumns: 40, floatColumns: 90, floatRows: 6 })).toEqual([20, 7])
+  expect(await size({ maxColumns: 40, floatColumns: 18, floatRows: 5 })).toEqual([15, 7])
   expect(await size({ maxColumns: 40, floatColumns: 10, floatRows: 8 })).toEqual([0, 0])
+  expect(await size({ maxColumns: 16, floatColumns: 120, floatRows: 4 })).toEqual([15, 5])
   expect(await size({ maxColumns: 16, floatColumns: 120, floatRows: 3 })).toEqual([15, 5])
   expect(await size({ maxColumns: 14, floatColumns: 120, floatRows: 10 })).toEqual([0, 0])
+  // Beside the desktop's message box no such rows are known: there the reach is the height.
+  expect(await size({ maxColumns: 40, floatColumns: 120, floatRows: 9 }, 'desktop')).toEqual([20, 9])
+  expect(await size({ maxColumns: 52, floatColumns: 40, floatRows: 8 }, 'desktop')).toEqual([20, 7])
+  expect(await size({ maxColumns: 40, floatColumns: 90, floatRows: 6 }, 'desktop')).toEqual([20, 5])
 })
 
 /**
@@ -2188,24 +2196,45 @@ test('an adopted dragon keeps its notes where the hedgehog kept them', async ($,
   )
 })
 
-test('it never draws into text: a cell of the field with text beneath it stays empty', async ($, on) => {
+test('it keeps the text out of the field: every cell is painted, and text beneath takes none away', async ($, on) => {
   nest(on, kitten({ laune: 50 }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
   const ui = await $.ui.mount({ ...CELL, surface: 'terminal' })
-  const rows = fieldOf(ui)
+  const drawn = async () => (await ui.findAll({ type: 'Text', in: 'figur' })).map(row => row.text)
   await ui.resize({ columns: 20, rows: 9 })
-  const full = await rows()
+  const full = await drawn()
   expect(full[6]).toMatch(/=o\.o=/)
+  // A space would show the transcript through: a blank cell holds the empty Braille pattern.
+  expect(full.map(row => [...row].length)).toEqual([20, 20, 20, 20, 20, 20, 20, 20, 20])
+  expect(full.join('')).not.toContain(' ')
+  expect(full[0]).toBe('⠀'.repeat(20))
 
   await ui.setBeneath([{ x: 0, y: 6, columns: 6, rows: 1, kind: 'conversation' }])
-  expect((await rows())[6]).toBe(`${' '.repeat(6)}${(full[6] ?? '').slice(6)}`)
+  expect(await drawn()).toEqual(full)
   await ui.setBeneath([{ x: 0, y: 5, columns: 20, rows: 2, kind: 'conversation' }])
-  expect((await rows()).slice(5, 7)).toEqual([' '.repeat(20), ' '.repeat(20)])
-  expect((await rows())[7]).toBe(full[7])
-  await ui.setBeneath([])
-  expect(await rows()).toEqual(full)
+  expect(await drawn()).toEqual(full)
   await ui.unmount()
+})
+
+test('a line of dots marks the side of the field and of the needs, where a column is to spare', async ($, on) => {
+  nest(on, kitten({ laune: 50 }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const side = async (props: object) => {
+    const ui = await $.ui.mount({ ...CELL, surface: 'terminal', props: { ...CELL.props, ...props } })
+    const marks = (await ui.findAll({ type: 'Text', text: '⢸' })).filter(mark => mark.text === '⢸').length
+    // The cell is the mod's one Box drawn `mono`.
+    const width = (await ui.findAll({ type: 'Box' })).find(box => box.props.mono === true)?.props.width
+    await ui.unmount()
+    return [marks, width]
+  }
+  // Nine rows of field and two of needs, in a cell one column wider than the field.
+  expect(await side({ maxColumns: 52, floatColumns: 40, floatRows: 8 })).toEqual([11, 21])
+  expect(await side({ maxColumns: 16, floatColumns: 120, floatRows: 3 })).toEqual([7, 16])
+  // No column to spare, in the cell or in the reach: the field stands without the line.
+  expect(await side({ maxColumns: 20, floatColumns: 120, floatRows: 8 })).toEqual([0, 20])
+  expect(await side({ maxColumns: 40, floatColumns: 15, floatRows: 8 })).toEqual([0, 15])
 })
 
 // Runs seventy seconds of frames.

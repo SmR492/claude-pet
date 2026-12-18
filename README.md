@@ -6,7 +6,7 @@ If you come from 0.5: your pets move in by themselves. The hedgehog is a dragon 
 
 ## What it does
 
-It walks rounds in its field. It eats what Claude reads and gets hungry from what Claude writes (three tokens read make up for one written); `/pet feed` gives it a portion by hand. When it is full it sleeps for three minutes or until its food falls below 30, and left alone for 15 minutes (no prompt, no stroke, no feeding by hand) while no turn is running it falls asleep too, unless it is hungry (food under 30). Asleep it is not fed. A click, a rub or `/pet pet` strokes it and wakes it.
+It walks rounds in its field, which stands at the right edge of the window over the last lines of the conversation and covers their ends; a line of dots marks its side. It eats what Claude reads and gets hungry from what Claude writes (three tokens read make up for one written); `/pet feed` gives it a portion by hand. When it is full it sleeps for three minutes or until its food falls below 30, and left alone for 15 minutes (no prompt, no stroke, no feeding by hand) while no turn is running it falls asleep too, unless it is hungry (food under 30). Asleep it is not fed. A click, a rub or `/pet pet` strokes it and wakes it.
 
 ## Installing it
 

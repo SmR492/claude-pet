@@ -1,6 +1,6 @@
 {
   "name": "pet",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Pets drawn in dots beside the prompt: what Claude reads feeds the one you raise, what Claude writes makes it hungry, failed tool calls hurt it, a full context window tires it. It grows by what it learns from your work, keeps its notes as an Obsidian vault per project, tells Claude what it knows and may step in at the end of a turn.",
   "author": { "name": "SmR492" },
   "license": "MIT",

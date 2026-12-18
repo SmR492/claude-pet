@@ -96,6 +96,16 @@ const DEFAULT_PREFS: Prefs = { ort: 'seite', hasActions: false, isHidden: false 
 /** The two rows of needs that stand under the field. */
 const NEED_ROWS = 2
 
+/**
+ * The rows from the cell's foot up to the line `floatRows` counts from, at the least. On the terminal that
+ * line is the prompt's top, and under it lie the prompt's two rules, a line of input and the row under the
+ * prompt. Elsewhere the needs alone are sure to lie under it.
+ */
+const TERMINAL_BASE = 4
+
+/** A line of dots down a cell's right half: the mark at the left side of the field, where the transcript's text ends. */
+const EDGE = '⢸'
+
 /** A card's width with its frame, and the room between two cards; four cards to a row at most. */
 const CARD = 34
 const CARD_GAP = 2
@@ -1209,8 +1219,15 @@ async function scene($: EngineInterface, isWorking: boolean): Promise<Scene | nu
   return { pet, held, stage, mood, isThinking, left, sign, rows }
 }
 
-/** The size of the field beside the prompt, or null where there is no room for one. */
-function fieldSize(props: { maxColumns: number; floatColumns: number; floatRows: number }): { cols: 15 | 20; rows: 5 | 7 | 9 } | null {
+/**
+ * The size of the field beside the prompt, or null where there is no room for one. The field stands on the
+ * needs, so it may be as high as the reach and the rows between the needs and the line the reach counts from.
+ * `edge` is the column the line of dots at its side takes, where one is to spare.
+ */
+function fieldSize(
+  props: { maxColumns: number; floatColumns: number; floatRows: number },
+  surface: string,
+): { cols: 15 | 20; rows: 5 | 7 | 9; edge: 0 | 1 } | null {
   const fits = (width: number) => props.maxColumns >= width && props.floatColumns >= width
   const cols = fits(20) ? 20 : fits(15) ? 15 : null
 
@@ -1218,7 +1235,9 @@ function fieldSize(props: { maxColumns: number; floatColumns: number; floatRows:
     return null
   }
 
-  return { cols, rows: props.floatRows >= 9 ? 9 : props.floatRows >= 7 ? 7 : 5 }
+  const room = props.floatRows + (surface === 'terminal' ? TERMINAL_BASE - NEED_ROWS : 0)
+
+  return { cols, rows: room >= 9 ? 9 : room >= 7 ? 7 : 5, edge: fits(cols + 1) ? 1 : 0 }
 }
 
 /** How many cards stand in each row: as many as fit, four at most, spread so that none stands alone where that can be helped. */
@@ -1465,7 +1484,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
     const view = await scene($, e.props.isWorking)
     const prefs = await read($, prefsAtom)
-    const size = fieldSize(e.props)
+    const size = fieldSize(e.props, e.surface)
     const fits = view !== null && !prefs.isHidden && prefs.ort === 'seite' && size !== null
     beside.set(e.surface, fits)
 
@@ -1496,35 +1515,56 @@ export const register: Register = on => {
         <Text dimColor>{`${label} ${bar(value)}`}</Text>
       )
 
+    // What stands in the cell with the line of dots at its left, `rows` high, where there is a column for it.
+    const lined = (rows: number, body: ReturnType<typeof need>) =>
+      size.edge === 0 ? (
+        body
+      ) : (
+        <Box flexDirection="row">
+          <Box flexDirection="column" width={1}>
+            {Array.from({ length: rows }, () => (
+              <Text dimColor>{EDGE}</Text>
+            ))}
+          </Box>
+          {body}
+        </Box>
+      )
+
     return (
-      <Box mono flexDirection="column" width={size.cols}>
+      <Box mono flexDirection="column" width={size.cols + size.edge}>
         <Box position="absolute" bottom={NEED_ROWS} left={0}>
-          {faulted.has(e.surface) ? (
-            <Box flexDirection="column">
-              {view.rows.map(row => (
-                <Text wrap="truncate-end">{row}</Text>
-              ))}
-            </Box>
-          ) : (
-            <Client key="figur" module="./figur.tsx" props={field} width={size.cols} height={size.rows} />
+          {lined(
+            size.rows,
+            faulted.has(e.surface) ? (
+              <Box flexDirection="column">
+                {view.rows.map(row => (
+                  <Text wrap="truncate-end">{row}</Text>
+                ))}
+              </Box>
+            ) : (
+              <Client key="figur" module="./figur.tsx" props={field} width={size.cols} height={size.rows} />
+            ),
           )}
         </Box>
-        {view.stage === 'ei' ? (
-          <Box flexDirection="column">
-            <Text dimColor wrap="truncate-end">
-              {pet.name}
-            </Text>
-            <Text dimColor>in the egg</Text>
-          </Box>
-        ) : (
-          <Box flexDirection="column">
-            <Text wrap="truncate-end">
-              {need('F', pet.satt)} {need('M', pet.laune)}
-            </Text>
-            <Text wrap="truncate-end">
-              {need('E', view.left)} {need('H', pet.gesund)}
-            </Text>
-          </Box>
+        {lined(
+          NEED_ROWS,
+          view.stage === 'ei' ? (
+            <Box flexDirection="column" width={size.cols}>
+              <Text dimColor wrap="truncate-end">
+                {pet.name}
+              </Text>
+              <Text dimColor>in the egg</Text>
+            </Box>
+          ) : (
+            <Box flexDirection="column" width={size.cols}>
+              <Text wrap="truncate-end">
+                {need('F', pet.satt)} {need('M', pet.laune)}
+              </Text>
+              <Text wrap="truncate-end">
+                {need('E', view.left)} {need('H', pet.gesund)}
+              </Text>
+            </Box>
+          ),
         )}
       </Box>
     )

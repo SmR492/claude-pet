@@ -1,5 +1,6 @@
 import type { ClientModule, ClientPointerEvent, ClientSurface } from 'claude-code'
 
+import { solid } from './dots'
 import { FIGURE_ROWS } from './figures'
 import { FRAME_MS, born, dragged, fieldPropsOf, pressed, released, rowsOf, ticked } from './life'
 import type { FieldProps, Life } from './life'
@@ -89,9 +90,10 @@ function runsOf(row: string, isSky: boolean): { text: string; isLit: boolean }[]
 
 /**
  * The pet in its field, where a click can reach it. The field floats above
- * the prompt, over the transcript, and never draws into words there: a cell
- * with text beneath it (the recap, a reply) stays empty, so the text wins.
- * Props that are no FieldProps (an older version's, after a reload) draw nothing.
+ * the prompt, over the transcript, and keeps the words there out: every cell
+ * is painted, an empty one too, so no text beneath (the recap, a reply) shows
+ * through. Props that are no FieldProps (an older version's, after a reload)
+ * draw nothing.
  */
 const Figur: ClientModule<FieldProps, number> = (value, surface) => {
   const { Box, Text } = surface.elements
@@ -122,19 +124,12 @@ const Figur: ClientModule<FieldProps, number> = (value, surface) => {
     shown = rowsOf(life, props)
   }
 
-  const beneath = Array.isArray(surface.beneath) ? surface.beneath : []
-  const isFree = (x: number, y: number): boolean =>
-    !beneath.some(
-      shape => x >= shape.x && x < shape.x + shape.columns && y >= shape.y && y < shape.y + shape.rows,
-    )
-  const clear = (row: string, y: number): string =>
-    Array.from(row, (char, x) => (isFree(x, y) ? char : ' ')).join('')
   const sky = props.rows - FIGURE_ROWS
 
   return (
     <Box mono flexDirection="column">
       {shown.map((row, y) => {
-        const runs = runsOf(clear(row, y), y < sky)
+        const runs = runsOf(solid(row), y < sky)
 
         return (
           <Text wrap="truncate-end">
